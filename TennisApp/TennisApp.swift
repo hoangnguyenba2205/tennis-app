@@ -13,6 +13,7 @@ struct TennisApp: App {
                 TrendsView().tabItem { Label("Tiến bộ", systemImage: "chart.line.uptrend.xyaxis") }.tag(2)
             }
             .environment(store)
+            .tint(Color(red: 0.05, green: 0.52, blue: 0.36))
             #if DEBUG
             .onAppear {
                 if Demo.tab == "trends" { tab = 2 }

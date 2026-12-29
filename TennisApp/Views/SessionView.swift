@@ -239,7 +239,7 @@ struct RallyList: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .tint(.primary)
-        .listRowBackground(model.currentIndex == i ? Color.accentColor.opacity(0.15) : nil)
+        .listRowBackground(model.currentIndex == i ? Color.green.opacity(0.15) : nil)
     }
 
     private func change(_ rally: Rally, _ edit: (inout Rally) -> Void) {
