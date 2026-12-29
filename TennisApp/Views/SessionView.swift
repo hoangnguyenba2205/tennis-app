@@ -28,6 +28,12 @@ struct SessionView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .onAppear {
                     model.rallies = session.rallies
+                    #if DEBUG
+                    if Demo.tab == "analysis" { tab = .analysis }
+                    if Demo.tab == "summary" { tab = .summary }
+                    if Demo.tab == "court" { showsCalibration = true }
+                    if !Demo.tab.isEmpty { model.seek(3.7) }
+                    #endif
                     if !session.detectionDone, session.hasVideo, work == nil { detect(session) }
                 }
                 .onChange(of: session.rallies) { _, new in model.rallies = new }

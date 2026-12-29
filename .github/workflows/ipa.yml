@@ -1,21 +1,18 @@
 name: Build IPA
-# Chỉ chạy khi bấm tay hoặc khi đẩy nhánh main có đổi code app, để tiết kiệm phút macOS miễn phí.
+# Chỉ chạy khi bấm tay, để tiết kiệm phút macOS miễn phí.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["TennisApp/**", "TennisApp.xcodeproj/**", "TennisCore/Sources/**", ".github/workflows/ipa.yml"]
 concurrency:
   group: ipa
   cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build
         run: |
           set -o pipefail
@@ -30,8 +27,7 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/TennisApp.app Payload/
           zip -qry Tennis-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Tennis-unsigned-ipa
-          path: Tennis-unsigned.ipa
-          retention-days: 7
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "ban-${{ github.run_number }}" Tennis-unsigned.ipa --title "Bản dựng ${{ github.run_number }}" --notes "IPA chưa ký, cần tự ký trước khi cài." --target "$GITHUB_SHA"

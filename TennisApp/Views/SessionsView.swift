@@ -20,9 +20,10 @@ struct SessionsView: View {
     @State private var backup: JSONFile?
     @State private var showsRestore = false
     @State private var toDelete: Session?
+    @State private var path: [UUID] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 ForEach(store.sessions) { session in
                     NavigationLink(value: session.id) { row(session) }
@@ -62,6 +63,9 @@ struct SessionsView: View {
             }
             .disabled(isImporting)
         }
+        #if DEBUG
+        .task { if let id = await Demo.run(store) { path = [id] } }
+        #endif
         .onChange(of: picked) { _, item in
             guard let item else { return }
             picked = nil

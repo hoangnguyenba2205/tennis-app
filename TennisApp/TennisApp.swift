@@ -3,15 +3,22 @@ import SwiftUI
 @main
 struct TennisApp: App {
     @State private var store = Store()
+    @State private var tab = 0
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                SessionsView().tabItem { Label("Buổi tập", systemImage: "video") }
-                MatchesView().tabItem { Label("Tính điểm", systemImage: "sportscourt") }
-                TrendsView().tabItem { Label("Tiến bộ", systemImage: "chart.line.uptrend.xyaxis") }
+            TabView(selection: $tab) {
+                SessionsView().tabItem { Label("Buổi tập", systemImage: "video") }.tag(0)
+                MatchesView().tabItem { Label("Tính điểm", systemImage: "sportscourt") }.tag(1)
+                TrendsView().tabItem { Label("Tiến bộ", systemImage: "chart.line.uptrend.xyaxis") }.tag(2)
             }
             .environment(store)
+            #if DEBUG
+            .onAppear {
+                if Demo.tab == "trends" { tab = 2 }
+                if Demo.tab == "matches" { tab = 1 }
+            }
+            #endif
         }
     }
 }
