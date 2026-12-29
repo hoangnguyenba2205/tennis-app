@@ -1,0 +1,80 @@
+import Foundation
+
+public struct Rally: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var start: Double
+    public var end: Double
+    public var hits: [Double]
+    public var isFavorite: Bool
+
+    public init(id: UUID = UUID(), start: Double, end: Double, hits: [Double] = [], isFavorite: Bool = false) {
+        self.id = id
+        self.start = start
+        self.end = end
+        self.hits = hits
+        self.isFavorite = isFavorite
+    }
+
+    public var duration: Double { end - start }
+}
+
+/// Gom tiếng đánh bóng thành từng pha.
+public struct RallySegmenter: Sendable {
+    /// Im lâu hơn mức này thì coi như pha đã xong. Bóng lốp có thể bay gần 3 s.
+    public var maxGap = 3.5
+    /// 1 = giữ cả quả giao hỏng, 2 = bỏ tiếng đơn lẻ.
+    public var minHits = 2
+    public var preRoll = 2.0
+    public var postRoll = 1.5
+    /// Mỗi pha phải có ít nhất một tiếng gần mức to nhất buổi (cú của người đứng gần máy).
+    /// Nhờ vậy bỏ được phần lớn tiếng sân bên cạnh.
+    public var nearHitMargin = 14.0
+    public init() {}
+
+    public func segment(hits: [Hit], duration: Double) -> [Rally] {
+        guard !hits.isEmpty else { return [] }
+        let strengths = hits.map(\.strength).sorted()
+        let loud = strengths[min(strengths.count - 1, Int(Double(strengths.count) * 0.9))]
+
+        var groups: [[Hit]] = []
+        for hit in hits.sorted(by: { $0.time < $1.time }) {
+            if let last = groups.last?.last, hit.time - last.time <= maxGap {
+                groups[groups.count - 1].append(hit)
+            } else {
+                groups.append([hit])
+            }
+        }
+
+        var rallies: [Rally] = []
+        for var group in groups {
+            trimServeBounces(&group)
+            guard group.count >= max(1, minHits),
+                  let peak = group.map(\.strength).max(), peak >= loud - nearHitMargin
+            else { continue }
+            let start = max(0, group[0].time - preRoll)
+            let end = min(duration, group[group.count - 1].time + postRoll)
+            if let last = rallies.last, start < last.end {
+                // Hai pha sát nhau: chia đôi khoảng giữa, không để chồng lên nhau.
+                let middle = ((last.hits.last ?? last.end) + group[0].time) / 2
+                rallies[rallies.count - 1].end = middle
+                rallies.append(Rally(start: middle, end: end, hits: group.map(\.time)))
+            } else {
+                rallies.append(Rally(start: start, end: end, hits: group.map(\.time)))
+            }
+        }
+        return rallies
+    }
+
+    /// Bỏ chuỗi đập bóng xuống sân trước khi giao: các tiếng đầu yếu hơn hẳn tiếng to nhất và nối nhau nhanh.
+    private func trimServeBounces(_ group: inout [Hit]) {
+        guard let peak = group.map(\.strength).max() else { return }
+        var drop = 0
+        while drop + 1 < group.count,
+              group[drop].strength < peak - 10,
+              drop == 0 || group[drop].time - group[drop - 1].time < 1.0 {
+            drop += 1
+        }
+        // Một tiếng yếu đứng đầu có thể là cú của người bên kia lưới, nên chỉ cắt khi có từ 2 tiếng.
+        if drop >= 2 { group.removeFirst(drop) }
+    }
+}

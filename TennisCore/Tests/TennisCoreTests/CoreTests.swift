@@ -1,0 +1,323 @@
+import XCTest
+@testable import TennisCore
+
+struct Rng: RandomNumberGenerator {
+    var s: UInt64
+    mutating func next() -> UInt64 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s }
+}
+
+final class CoreTests: XCTestCase {
+    let rate = 16000.0
+
+    /// Âm thanh giả: nhiễu nền + tiếng nói (chuỗi hài điều biên chậm) + tiếng va tắt dần.
+    func audio(duration: Double, hits: [(Double, Double)], talk: ClosedRange<Double>? = nil) -> [Float] {
+        var rng = Rng(s: 42)
+        var x = (0..<Int(duration * rate)).map { _ in Float.random(in: -0.004...0.004, using: &rng) }
+        if let talk {
+            for i in Int(talk.lowerBound * rate)..<Int(talk.upperBound * rate) {
+                let t = Double(i) / rate
+                let am = 0.5 + 0.5 * sin(2 * .pi * 3 * t)
+                x[i] += Float(0.05 * am * (sin(2 * .pi * 180 * t) + 0.5 * sin(2 * .pi * 1500 * t)))
+            }
+        }
+        for (time, amp) in hits {
+            let s = Int(time * rate)
+            for k in 0..<Int(0.06 * rate) where s + k < x.count {
+                let t = Double(k) / rate
+                x[s + k] += Float(amp * exp(-t / 0.008) * (sin(2 * .pi * 2300 * t) + Double.random(in: -0.6...0.6, using: &rng)))
+            }
+        }
+        return x
+    }
+
+    func detect(_ x: [Float]) -> [Hit] {
+        var d = AudioHitDetector(sampleRate: rate)
+        for s in stride(from: 0, to: x.count, by: 5000) { d.append(Array(x[s..<min(s + 5000, x.count)])) }
+        return d.finish()
+    }
+
+    func testCutsRalliesAndSkipsTalking() {
+        let a = [10.0, 11.3, 12.7, 14.0, 15.4], b = [50.0, 51.2, 52.5]
+        let x = audio(duration: 80, hits: (a + b).map { ($0, 0.4) }, talk: 25...40)
+        let r = RallySegmenter().segment(hits: detect(x), duration: 80)
+        XCTAssertEqual(r.count, 2)
+        XCTAssertEqual(r[0].start, 8, accuracy: 0.1)
+        XCTAssertEqual(r[0].end, 16.9, accuracy: 0.1)
+        XCTAssertEqual(r[0].hits.count, 5)
+        XCTAssertEqual(r[1].hits.count, 3)
+    }
+
+    func testQuietNeighbourCourtIsDropped() {
+        let mine = [(10.0, 0.5), (11.4, 0.1), (12.8, 0.5), (14.1, 0.1)]
+        let other = [(40.0, 0.04), (41.3, 0.04), (42.6, 0.04)]
+        let hits = detect(audio(duration: 60, hits: mine + other))
+        XCTAssertGreaterThan(hits.count, 5, "phải nghe được cả sân bên thì test mới có ý nghĩa")
+        XCTAssertEqual(RallySegmenter().segment(hits: hits, duration: 60).count, 1)
+    }
+
+    func testServeBouncesAreTrimmed() {
+        let hits = [5.0, 5.6, 6.2, 6.8].map { Hit(time: $0, strength: 16) }
+            + [9.5, 10.8, 12.1].map { Hit(time: $0, strength: 35) }
+        let r = RallySegmenter().segment(hits: hits, duration: 30)
+        XCTAssertEqual(r.count, 1)
+        XCTAssertEqual(r[0].start, 7.5, accuracy: 0.01)
+    }
+
+    func testRalliesNeverOverlap() {
+        let hits = [5.0, 6.2, 10.0, 11.2].map { Hit(time: $0, strength: 30) }
+        var s = RallySegmenter(); s.maxGap = 3; s.postRoll = 3; s.preRoll = 3
+        let r = s.segment(hits: hits, duration: 30)
+        XCTAssertEqual(r.count, 2)
+        XCTAssertLessThanOrEqual(r[0].end, r[1].start)
+    }
+
+    // MARK: Camera
+
+    /// Máy quay sau vạch cuối sân 6 m, cao `height` m, chúi xuống `pitch` độ, lệch `yaw` độ.
+    func project(_ p: Vec3, height: Double = 3, pitch: Double = 9, yaw: Double = 3) -> Point2 {
+        let f = 1450.0, a = pitch * .pi / 180, b = yaw * .pi / 180
+        let d = p - Vec3(0.8, -6, height)
+        let x1 = d.x * cos(b) - d.y * sin(b), y1 = d.x * sin(b) + d.y * cos(b)
+        let zc = y1 * cos(a) - d.z * sin(a), yc = -(d.z * cos(a) + y1 * sin(a))
+        return Point2(960 + f * x1 / zc, 540 + f * yc / zc)
+    }
+
+    func camera(_ preset: CalibrationPreset = .singles, height: Double = 3, tapError: Double = 0) -> CameraModel? {
+        var rng = Rng(s: 9)
+        let pts = preset.worldPoints.map { w -> Point2 in
+            let p = project(Vec3(w.x, w.y, 0), height: height)
+            return Point2(p.x + .random(in: -1...1, using: &rng) * tapError, p.y + .random(in: -1...1, using: &rng) * tapError)
+        }
+        return CourtCalibration(preset: preset, imagePoints: pts, imageWidth: 1920, imageHeight: 1080).camera
+    }
+
+    func testCameraRecovery() throws {
+        for preset in CalibrationPreset.allCases {
+            let c = try XCTUnwrap(camera(preset))
+            XCTAssertEqual(c.focalLength, 1450, accuracy: 1)
+            XCTAssertEqual(c.position.z, 3, accuracy: 0.01)
+            let q = Vec3(2, 15, 1.7)
+            XCTAssertLessThan(try XCTUnwrap(c.project(q)).distance(to: project(q)), 0.5)
+            let g = try XCTUnwrap(c.ground(project(Vec3(-1, 20, 0))))
+            XCTAssertEqual(g.x, -1, accuracy: 0.01)
+            XCTAssertEqual(g.y, 20, accuracy: 0.01)
+        }
+    }
+
+    func testNonsenseTapsAreRejected() {
+        let same = [Point2](repeating: Point2(5, 5), count: 4)
+        XCTAssertNil(CourtCalibration(preset: .singles, imagePoints: same, imageWidth: 1920, imageHeight: 1080).camera)
+    }
+
+    // MARK: Đường bóng
+
+    /// Bay có lực cản, `spin` là gia tốc kéo xuống thêm do xoáy lên (m/s²).
+    func fly(from p: Vec3, v: Vec3, start: Double, spin: Double = 0, noise: Double, height: Double = 3,
+             rng: inout Rng) -> (points: [TrackPoint], landing: Vec3, clearance: Double) {
+        var p = p, v = v, t = start, out: [TrackPoint] = [], clearance = Double.nan, n = 0
+        while p.z > 0.033 {
+            if n % 16 == 0 {   // 1/960 s mỗi bước -> 60 hình/giây
+                let q = project(p, height: height)
+                out.append(TrackPoint(time: t, position: Point2(q.x + .random(in: -noise...noise, using: &rng),
+                                                                q.y + .random(in: -noise...noise, using: &rng))))
+            }
+            let old = p
+            BallFlight.step(&p, &v, 1.0 / 960)
+            v.z -= spin / 960
+            if (old.y - Court.netY) * (p.y - Court.netY) <= 0 { clearance = p.z - Court.netHeight(atX: p.x) }
+            t += 1.0 / 960; n += 1
+        }
+        return (out, p, clearance)
+    }
+
+    func testShotHeightDepthAndRebound() throws {
+        var rng = Rng(s: 7)
+        let a = fly(from: Vec3(1, 0.5, 0.9), v: Vec3(-1, 24, 6), start: 1, noise: 1, rng: &rng)
+        let b = fly(from: Vec3(a.landing.x, a.landing.y, 0.04), v: Vec3(-0.6, 11, 5), start: a.points.last!.time + 1 / 60,
+                    noise: 1, rng: &rng)
+        let shots = ShotBuilder(camera: camera(tapError: 2), imageWidth: 1920).build(arcs: [a.points, b.points])
+        XCTAssertEqual(shots.count, 1, "đoạn sau khi nảy thuộc cùng cú đánh")
+        let s = try XCTUnwrap(shots.first)
+        XCTAssertEqual(s.awayFromCamera, true)
+        XCTAssertEqual(try XCTUnwrap(s.netClearance), a.clearance, accuracy: 0.4)
+        XCTAssertEqual(try XCTUnwrap(s.landing).y, a.landing.y, accuracy: 1.0)
+        XCTAssertNotNil(s.depthClass)
+    }
+
+    /// In sai số trong nhiều điều kiện để biết giới hạn thật của phương pháp.
+    func testReportAccuracy() throws {
+        // tên, độ cao máy, nhiễu điểm bóng (px), lệch khi chạm góc sân (px), phần đầu cú bị mất, có thấy nảy không
+        let cases: [(String, Double, Double, Double, Double, Bool)] = [
+            ("lý tưởng", 3, 0.3, 0, 0, true), ("thường", 3, 1, 3, 0, true), ("mất 30% đầu", 3, 1, 3, 0.3, true),
+            ("máy thấp 1,5 m", 1.5, 1, 3, 0, true), ("không thấy nảy", 3, 1, 3, 0, false)]
+        for (name, height, noise, tap, lost, seesBounce) in cases {
+            var rng = Rng(s: 11), net: [Double] = [], depth: [Double] = [], speed: [Double] = [], total = 0, right = 0, spins = 0
+            let cam = try XCTUnwrap(camera(height: height, tapError: tap))
+            for i in 0..<120 {
+                let spin = [-6.0, 0, 5][i % 3]
+                let v = Vec3(.random(in: -3...3, using: &rng), .random(in: 18...30, using: &rng), .random(in: 2.5...6.5, using: &rng))
+                let a = fly(from: Vec3(.random(in: -3...3, using: &rng), 0.5, 0.9), v: v, start: Double(i) * 5,
+                            spin: -spin, noise: noise, height: height, rng: &rng)
+                guard a.clearance > 0.05, a.landing.y < Court.length + 3 else { continue }
+                total += 1
+                let b = fly(from: Vec3(a.landing.x, a.landing.y, 0.04), v: Vec3(v.x / 2, 11, 5),
+                            start: a.points.last!.time + 1 / 60, noise: noise, height: height, rng: &rng)
+                let seen = Array(a.points.dropFirst(Int(Double(a.points.count) * lost)))
+                let part = seesBounce ? [seen, b.points] : [Array(seen.prefix(seen.count * 2 / 3))]
+                guard let s = ShotBuilder(camera: cam, imageWidth: 1920).build(arcs: part).first else { continue }
+                if let c = s.netClearance { net.append(abs(c - a.clearance)) }
+                if let l = s.landing { depth.append(abs(l.y - a.landing.y)) }
+                if let k = s.speed, lost == 0 { speed.append(abs(k / 3.6 / v.length - 1) * 100) }
+                if let k = s.spinClass { spins += 1; if k == [.topspin, .flat, .slice][i % 3] { right += 1 } }
+            }
+            func q(_ x: [Double]) -> String {
+                let y = x.sorted()
+                return y.isEmpty ? "-" : String(format: "%.2f/%.2f (n=%d)", y[y.count / 2], y[y.count * 9 / 10], y.count)
+            }
+            print("SAISO \(name) [\(total)]: lưới m \(q(net)); sâu m \(q(depth)); tốc độ % \(q(speed)); xoáy đúng \(right)/\(spins)")
+            XCTAssertGreaterThan(net.count, total / 3, name)
+        }
+    }
+
+    func testWithoutCourtStillDrawsArcs() {
+        let arc = (0..<8).map { TrackPoint(time: Double($0) / 60, position: Point2(Double($0) * 10, 100)) }
+        let shots = ShotBuilder(camera: nil, imageWidth: 1920).build(arcs: [arc])
+        XCTAssertEqual(shots.count, 1)
+        XCTAssertNil(shots[0].netClearance)
+    }
+
+    // MARK: Tư thế
+
+    func pose(_ t: Double, wrist: Point2, elbow: Point2 = Point2(150, 160), bentKnee: Bool) -> PoseFrame {
+        PoseFrame(time: t, joints: [
+            .leftShoulder: Point2(80, 100), .rightShoulder: Point2(120, 100), .leftHip: Point2(85, 200), .rightHip: Point2(115, 200),
+            .leftKnee: Point2(bentKnee ? 55 : 85, 260), .rightKnee: Point2(bentKnee ? 145 : 115, 260),
+            .leftAnkle: Point2(85, 330), .rightAnkle: Point2(115, 330), .rightWrist: wrist, .rightElbow: elbow])
+    }
+
+    func testSwingIssues() {
+        func swing(low: Bool, bent: Bool, followHigh: Bool) -> [PoseFrame] {
+            (0..<60).map { i in
+                let t = Double(i) / 30
+                let y = t > 1.15 ? (followHigh ? 90.0 : 180.0) : (low ? 230.0 : 160.0)
+                return pose(t, wrist: Point2(100 + max(0, min(1, (t - 0.9) / 0.2)) * 160, y), bentKnee: bent)
+            }
+        }
+        let a = SwingAnalyzer(rightHanded: true)
+        let good = a.analyze(frames: swing(low: false, bent: true, followHigh: true), hits: [1.0])
+        XCTAssertEqual(good.map(\.issues), [[]])
+        XCTAssertEqual(good.map(\.kind), [.forehand])
+        XCTAssertEqual(SwingAnalyzer(rightHanded: false).analyze(frames: swing(low: false, bent: true, followHigh: true), hits: [1.0]).count, 0)
+        let bad = a.analyze(frames: swing(low: true, bent: false, followHigh: false), hits: [1.0])
+        XCTAssertEqual(Set(bad[0].issues), [.lowContact, .straightKnees, .shortFollowThrough])
+        // Đứng yên: tiếng đánh là của người khác.
+        let still = (0..<60).map { pose(Double($0) / 30, wrist: Point2(180, 160), bentKnee: true) }
+        XCTAssertTrue(a.analyze(frames: still, hits: [1.0]).isEmpty)
+    }
+
+    func testReportNeedsRepetition() {
+        let s = { (n: Int, bad: Int) in (0..<n).map { i in
+            Swing(time: Double(i), kind: .forehand, kneeAngle: nil, elbowAngle: nil, contactHeight: 0.5,
+                  issues: i < bad ? [.lowContact] : []) } }
+        XCTAssertTrue(Report.findings(swings: s(4, 2), shots: []).isEmpty)
+        XCTAssertTrue(Report.findings(swings: s(20, 4), shots: []).isEmpty)
+        XCTAssertEqual(Report.findings(swings: s(8, 4), shots: []).first?.count, 4)
+    }
+
+    // MARK: Người chơi
+
+    func testFindsWhoHitInDoubles() {
+        // Hai người cùng phía, đứng cách nhau; áo đỏ đánh ở 1 s, áo xanh ở 3 s.
+        func person(_ t: Double, dx: Double, swingAt: Double, shirt: [Double]) -> PoseFrame {
+            let p = pose(t, wrist: Point2(100 + max(0, min(1, (t - swingAt + 0.1) / 0.2)) * 160, 160), bentKnee: true)
+            return PoseFrame(time: t, joints: p.joints.mapValues { Point2($0.x + dx, $0.y) }, shirt: shirt)
+        }
+        let frames = (0..<120).map { i -> [PoseFrame] in
+            let t = Double(i) / 30
+            let both = [person(t, dx: 0, swingAt: 1, shirt: [0.8, 0.1, 0.1]), person(t, dx: 700, swingAt: 3, shirt: [0.1, 0.2, 0.8])]
+            return i % 2 == 0 ? both : both.reversed()   // thứ tự nhận diện đổi liên tục
+        }
+        let tracks = PlayerFinder.tracks(frames)
+        XCTAssertEqual(tracks.count, 2)
+        var players: [Player] = []
+        let swings = PlayerFinder.swings(tracks: tracks, hits: [1, 2, 3], analyzer: SwingAnalyzer(rightHanded: true),
+                                         camera: nil, players: &players)
+        XCTAssertEqual(swings.map(\.time), [1, 3], "tiếng ở giây 2 không ai vung vợt")
+        XCTAssertEqual(players.count, 2)
+        XCTAssertNotEqual(swings[0].player, swings[1].player)
+        // Pha sau, cùng áo đỏ: vẫn là người cũ.
+        let again = PlayerFinder.swings(tracks: [tracks[0]], hits: [1], analyzer: SwingAnalyzer(rightHanded: true),
+                                        camera: nil, players: &players)
+        XCTAssertEqual(players.count, 2)
+        XCTAssertEqual(again.first?.player, swings[0].player)
+    }
+
+    func testHighlightsKeepOrderAndFavourites() {
+        let r = [3, 9, 2, 12].enumerated().map { i, n in
+            Rally(start: Double(i) * 30, end: Double(i) * 30 + Double(n), hits: (0..<n).map(Double.init), isFavorite: i == 2)
+        }
+        XCTAssertEqual(Highlights.pick(from: r, count: 2).map(\.start), [60, 90])
+    }
+
+    // MARK: Tính điểm
+
+    func play(_ m: inout Match, _ side: Side, points: Int) { for _ in 0..<points { m.point(to: side) } }
+
+    func testGameDeuceAndUndo() {
+        var m = Match()
+        play(&m, .a, points: 3); play(&m, .b, points: 3)
+        XCTAssertEqual(m.state.pointText(.a), "40")
+        m.point(to: .b)
+        XCTAssertEqual(m.state.pointText(.b), "Lợi")
+        m.point(to: .a)
+        XCTAssertEqual(m.state.pointText(.b), "40")
+        play(&m, .a, points: 2)
+        XCTAssertEqual(m.state.games, [1, 0])
+        XCTAssertEqual(m.state.server, .b)
+        m.undo()
+        XCTAssertEqual(m.state.games, [0, 0])
+        XCTAssertEqual(m.state.pointText(.a), "Lợi")
+    }
+
+    func testNoAdGame() {
+        var m = Match(rules: .init(noAd: true))
+        play(&m, .a, points: 3); play(&m, .b, points: 4)
+        XCTAssertEqual(m.state.games, [0, 1])
+    }
+
+    func testTiebreakServeOrderAndWin() {
+        var m = Match()
+        for i in 0..<12 { play(&m, i % 2 == 0 ? .a : .b, points: 4) }
+        XCTAssertEqual(m.state.games, [6, 6])
+        XCTAssertTrue(m.state.inTiebreak)
+        var order: [Side] = []
+        for i in 0..<12 { order.append(m.state.server); m.point(to: i % 2 == 0 ? .a : .b) }
+        XCTAssertEqual(order, [.a, .b, .b, .a, .a, .b, .b, .a, .a, .b, .b, .a])
+        m.point(to: .a)
+        XCTAssertTrue(m.state.inTiebreak, "7-6 chưa thắng, phải hơn 2 điểm")
+        m.point(to: .a)
+        XCTAssertEqual(m.state.sets, [SetScore(a: 7, b: 6, tiebreak: [8, 6])])
+        XCTAssertEqual(m.state.server, .b, "người đỡ quả đầu tie-break giao trước ở set sau")
+    }
+
+    func testDoubleFaultServeCountAndSuperTiebreak() {
+        var m = Match(rules: .init(superTiebreak: true))
+        m.fault()
+        XCTAssertTrue(m.state.secondServe)
+        m.fault()
+        XCTAssertEqual(m.state.pointText(.b), "15")
+        XCTAssertFalse(m.state.secondServe)
+        m.point(to: .a)
+        XCTAssertEqual(m.state.serves, [3, 0])
+        XCTAssertEqual(m.state.doubleFaults, [1, 0])
+        var n = Match(rules: .init(superTiebreak: true))
+        play(&n, .a, points: 24); play(&n, .b, points: 24)
+        XCTAssertTrue(n.state.inTiebreak)
+        play(&n, .b, points: 9)
+        XCTAssertNil(n.state.winner)
+        n.point(to: .b)
+        XCTAssertEqual(n.state.winner, .b)
+        n.point(to: .a)
+        XCTAssertEqual(n.state.totalPoints, 58, "trận xong thì không nhận thêm điểm")
+    }
+}

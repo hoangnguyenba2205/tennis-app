@@ -1,0 +1,111 @@
+import Foundation
+import Observation
+import TennisCore
+
+struct RallyAnalysis: Codable, Hashable {
+    var shots: [Shot]
+    var swings: [Swing]
+}
+
+struct Session: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var title: String
+    var date: Date
+    var videoFile: String
+    var duration: Double
+    var videoWidth: Double
+    var videoHeight: Double
+    var rallies: [Rally] = []
+    var detectionDone = false
+    /// Ngưỡng nghe tiếng bóng, dB. Thấp hơn = bắt được nhiều pha hơn nhưng dễ nhầm hơn.
+    var threshold = 12.0
+    var keepSingleHits = false
+    var rightHanded = true
+    var calibration: CourtCalibration?
+    var analysis: [UUID: RallyAnalysis] = [:]
+    var players: [Player] = []
+
+    var videoURL: URL { Store.videoFolder.appendingPathComponent(videoFile) }
+    var hasVideo: Bool { FileManager.default.fileExists(atPath: videoURL.path) }
+    var shots: [Shot] { rallies.flatMap { analysis[$0.id]?.shots ?? [] } }
+    var swings: [Swing] { rallies.flatMap { analysis[$0.id]?.swings ?? [] } }
+    var stats: SessionStats { SessionStats(rallies: rallies, swings: swings, shots: shots) }
+    var analyzedCount: Int { rallies.filter { analysis[$0.id] != nil }.count }
+}
+
+struct Backup: Codable {
+    var version = 1
+    var sessions: [Session]
+    var matches: [Match]
+}
+
+@MainActor @Observable
+final class Store {
+    private(set) var sessions: [Session] = []
+    private(set) var matches: [Match] = []
+    var errorText: String?
+
+    nonisolated static let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    nonisolated static var videoFolder: URL { documents.appendingPathComponent("Videos", isDirectory: true) }
+    private static var dataFile: URL { documents.appendingPathComponent("data.json") }
+
+    init() {
+        try? FileManager.default.createDirectory(at: Self.videoFolder, withIntermediateDirectories: true)
+        guard FileManager.default.fileExists(atPath: Self.dataFile.path) else { return }
+        do {
+            let backup = try JSONDecoder().decode(Backup.self, from: Data(contentsOf: Self.dataFile))
+            sessions = backup.sessions
+            matches = backup.matches
+        } catch {
+            // Giữ lại file lỗi, không ghi đè lên dữ liệu cũ.
+            let copy = Self.documents.appendingPathComponent("data-loi-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.copyItem(at: Self.dataFile, to: copy)
+            errorText = "Không đọc được dữ liệu cũ. Bản gốc được giữ trong \(copy.lastPathComponent)."
+        }
+    }
+
+    private func save() {
+        do { try backupData().write(to: Self.dataFile, options: .atomic) } catch { errorText = "Không lưu được: \(error.localizedDescription)" }
+    }
+
+    func backupData() throws -> Data { try JSONEncoder().encode(Backup(sessions: sessions, matches: matches)) }
+
+    func restore(from data: Data) throws -> Int {
+        let backup = try JSONDecoder().decode(Backup.self, from: data)
+        let newSessions = backup.sessions.filter { s in !sessions.contains { $0.id == s.id } }
+        let newMatches = backup.matches.filter { m in !matches.contains { $0.id == m.id } }
+        sessions = (sessions + newSessions).sorted { $0.date > $1.date }
+        matches = (matches + newMatches).sorted { $0.startedAt > $1.startedAt }
+        save()
+        return newSessions.count + newMatches.count
+    }
+
+    func session(_ id: UUID) -> Session? { sessions.first { $0.id == id } }
+
+    func add(_ session: Session) {
+        sessions.append(session)
+        sessions.sort { $0.date > $1.date }
+        save()
+    }
+
+    func update(_ id: UUID, _ change: (inout Session) -> Void) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        change(&sessions[i])
+        save()
+    }
+
+    func delete(_ session: Session) {
+        try? FileManager.default.removeItem(at: session.videoURL)
+        sessions.removeAll { $0.id == session.id }
+        save()
+    }
+
+    func match(_ id: UUID) -> Match? { matches.first { $0.id == id } }
+    func add(_ match: Match) { matches.insert(match, at: 0); save() }
+    func delete(_ match: Match) { matches.removeAll { $0.id == match.id }; save() }
+    func update(match id: UUID, _ change: (inout Match) -> Void) {
+        guard let i = matches.firstIndex(where: { $0.id == id }) else { return }
+        change(&matches[i])
+        save()
+    }
+}
