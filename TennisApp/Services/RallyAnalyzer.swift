@@ -48,11 +48,12 @@ final class RallyAnalyzer {
             let wantsPose = time - lastPose > 0.03 && rally.hits.contains { time > $0 - 0.6 && time < $0 + 0.75 }
             try autoreleasepool {
                 let handler = VNImageRequestHandler(cmSampleBuffer: buffer, orientation: orientation, options: [:])
-                try handler.perform(wantsPose ? [trajectories, bodyPose] : [trajectories])
+                try handler.perform([trajectories])
                 for item in trajectories.results ?? [] where item.confidence > 0.7 {
                     collect(item, frame: frame, into: &arcs)
                 }
-                if wantsPose {
+                // Nhận tư thế hỏng (ví dụ trên máy ảo) thì vẫn giữ phần đường bóng.
+                if wantsPose, (try? handler.perform([bodyPose])) != nil {
                     lastPose = time
                     let nearHit = rally.hits.contains { abs($0 - time) < 0.1 }
                     poses.append(people(bodyPose.results ?? [], time: time,
