@@ -49,7 +49,7 @@ final class RallyAnalyzer {
             let wantsPose = time - lastPose > 0.03 && rally.hits.contains { time > $0 - 0.6 && time < $0 + 0.75 }
             autoreleasepool {
                 let handler = VNImageRequestHandler(cmSampleBuffer: buffer, orientation: orientation, options: [:])
-                if let pixels = CMSampleBufferGetImageBuffer(buffer) { track(pixels, time, &tracker, &tracked, fps: Double(fps)) }
+                if let pixels = CMSampleBufferGetImageBuffer(buffer) { followBall(pixels, time, &tracker, &tracked, fps: Double(fps)) }
                 // Nhận tư thế hỏng (ví dụ trên máy ảo) thì vẫn giữ phần đường bóng.
                 if wantsPose, (try? handler.perform([bodyPose])) != nil {
                     lastPose = time
@@ -73,7 +73,7 @@ final class RallyAnalyzer {
         return RallyAnalysis(shots: shots, swings: swings)
     }
 
-    private func track(_ pixels: CVPixelBuffer, _ time: Double, _ tracker: inout BallTracker?, _ size: inout CGSize, fps: Double) {
+    private func followBall(_ pixels: CVPixelBuffer, _ time: Double, _ tracker: inout BallTracker?, _ size: inout CGSize, fps: Double) {
         CVPixelBufferLockBaseAddress(pixels, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return }

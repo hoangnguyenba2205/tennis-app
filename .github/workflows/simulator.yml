@@ -22,7 +22,7 @@ jobs:
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID" &
           xcodebuild -project TennisApp.xcodeproj -scheme TennisApp -configuration Debug -destination "id=$UDID" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { grep -E "error:" build.log | sort -u; tail -5 build.log; exit 1; }
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO SWIFT_OPTIMIZATION_LEVEL=-O build > build.log 2>&1 || { grep -E "error:" build.log | sort -u; tail -5 build.log; exit 1; }
           grep -E "TennisApp/.*warning:" build.log | sort -u || true
           wait
       - name: Run
