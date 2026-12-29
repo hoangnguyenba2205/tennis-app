@@ -186,6 +186,32 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(shots[0].netClearance)
     }
 
+    func testTracksBallNextToMovingPerson() {
+        let w = 640, h = 360
+        var tracker = BallTracker(width: w, height: h)
+        func ball(_ i: Int) -> Point2 {   // bay lên rồi rơi, nảy ở khung 40
+            let t = Double(i)
+            return i <= 40 ? Point2(100 + 5 * t, 250 - 8 * t + 0.2 * t * t) : Point2(300 + 4 * (t - 40), 250 - 6 * (t - 40) + 0.2 * pow(t - 40, 2))
+        }
+        for i in 0..<66 {
+            var frame = [UInt8](repeating: 90, count: w * h)
+            func box(_ x: Int, _ y: Int, _ bw: Int, _ bh: Int, _ v: UInt8) {
+                for yy in max(0, y)..<min(h, y + bh) { for xx in max(0, x)..<min(w, x + bw) { frame[yy * w + xx] = v } }
+            }
+            let sway = Int(20 * sin(Double(i) / 6))
+            box(500 + sway, 150, 40, 90, 160); box(480 + 2 * sway, 180, 18, 8, 200); box(545 - sway, 190, 18, 8, 40)
+            let p = ball(i)
+            box(Int(p.x.rounded()) - 2, Int(p.y.rounded()) - 2, 5, 5, 220)
+            tracker.add(luma: frame, stride: w, time: Double(i) / 60)
+        }
+        let arcs = tracker.finish()
+        XCTAssertEqual(arcs.count, 2, "một cung trước và một cung sau khi nảy")
+        for p in arcs.flatMap({ $0 }) {
+            XCTAssertLessThan(p.position.distance(to: ball(Int((p.time * 60).rounded()))), 2)
+        }
+        XCTAssertGreaterThan(arcs.map(\.count).reduce(0, +), 45)
+    }
+
     // MARK: Tư thế
 
     func pose(_ t: Double, wrist: Point2, elbow: Point2 = Point2(150, 160), bentKnee: Bool) -> PoseFrame {

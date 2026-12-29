@@ -18,27 +18,28 @@ final class RallyAnalyzer {
         let asset = AVURLAsset(url: session.videoURL)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw AppError.noVideo }
         let (transform, fps) = try await track.load(.preferredTransform, .nominalFrameRate)
+        let size = try await track.load(.naturalSize)
         let orientation = Self.orientation(transform)
-        let frame = 1 / Double(max(fps, 24))
 
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = CMTimeRange(start: CMTime(seconds: rally.start, preferredTimescale: 600),
                                        end: CMTime(seconds: rally.end, preferredTimescale: 600))
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-        ])
+        var settings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        let shrink = 1920 / max(size.width, size.height)
+        if shrink < 1 {   // Video 4K: thu về 1080p cho nhanh.
+            settings[kCVPixelBufferWidthKey as String] = Int(size.width * shrink / 2) * 2
+            settings[kCVPixelBufferHeightKey as String] = Int(size.height * shrink / 2) * 2
+        }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw AppError.reader("định dạng hình lạ") }
         reader.add(output)
         guard reader.startReading() else { throw AppError.reader(reader.error?.localizedDescription ?? "") }
 
-        let trajectories = VNDetectTrajectoriesRequest(frameAnalysisSpacing: .zero, trajectoryLength: 6)
-        // Bóng 6,7 cm: khoảng 1,5 px ở cuối sân bên kia tới hơn 10 px ở gần máy, trên hình rộng 1920.
-        trajectories.objectMinimumNormalizedRadius = 1.0 / 1920
-        trajectories.objectMaximumNormalizedRadius = 16.0 / 1920
         let bodyPose = VNDetectHumanBodyPoseRequest()
 
-        var arcs: [UUID: [Int: Point2]] = [:]
+        var tracker: BallTracker?
+        var tracked = CGSize.zero
         var poses: [[PoseFrame]] = []
         var lastPose = -1.0
         while let buffer = output.copyNextSampleBuffer() {
@@ -46,12 +47,9 @@ final class RallyAnalyzer {
             let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
             // Tư thế chỉ cần quanh lúc đánh, tối đa 30 hình/giây, để đỡ nóng máy.
             let wantsPose = time - lastPose > 0.03 && rally.hits.contains { time > $0 - 0.6 && time < $0 + 0.75 }
-            try autoreleasepool {
+            autoreleasepool {
                 let handler = VNImageRequestHandler(cmSampleBuffer: buffer, orientation: orientation, options: [:])
-                try handler.perform([trajectories])
-                for item in trajectories.results ?? [] where item.confidence > 0.7 {
-                    collect(item, frame: frame, into: &arcs)
-                }
+                if let pixels = CMSampleBufferGetImageBuffer(buffer) { track(pixels, time, &tracker, &tracked, fps: Double(fps)) }
                 // Nhận tư thế hỏng (ví dụ trên máy ảo) thì vẫn giữ phần đường bóng.
                 if wantsPose, (try? handler.perform([bodyPose])) != nil {
                     lastPose = time
@@ -64,35 +62,45 @@ final class RallyAnalyzer {
         }
         if reader.status == .failed { throw AppError.reader(reader.error?.localizedDescription ?? "") }
 
-        let clean = arcs.values.map { points in
-            points.sorted { $0.key < $1.key }.map { TrackPoint(time: Double($0.key) * frame, position: $0.value) }
-        }.filter(isBall)
-        let shots = ShotBuilder(camera: camera, imageWidth: session.videoWidth).build(arcs: clean)
+        let arcs = (tracker?.finish() ?? []).map { arc in arc.map { point -> TrackPoint in
+            let p = Self.rotate(point.position, orientation, tracked)
+            return TrackPoint(time: point.time, position: Point2(p.x * session.videoWidth, p.y * session.videoHeight))
+        } }
+        let shots = ShotBuilder(camera: camera, imageWidth: session.videoWidth).build(arcs: arcs)
         let swings = PlayerFinder.swings(tracks: PlayerFinder.tracks(poses), hits: rally.hits,
                                          analyzer: SwingAnalyzer(rightHanded: session.rightHanded),
                                          camera: camera, players: &players)
         return RallyAnalysis(shots: shots, swings: swings)
     }
 
-    /// Vision báo cùng một cung nhiều lần khi nó dài ra; gộp lại theo số thứ tự khung hình.
-    private func collect(_ item: VNTrajectoryObservation, frame: Double, into arcs: inout [UUID: [Int: Point2]]) {
-        let points = item.detectedPoints
-        let last = Int((item.timeRange.end.seconds / frame).rounded())
-        for (i, p) in points.enumerated() {
-            arcs[item.uuid, default: [:]][last - (points.count - 1 - i)] = upright(p.x, p.y)
+    private func track(_ pixels: CVPixelBuffer, _ time: Double, _ tracker: inout BallTracker?, _ size: inout CGSize, fps: Double) {
+        CVPixelBufferLockBaseAddress(pixels, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return }
+        let w = CVPixelBufferGetWidthOfPlane(pixels, 0), h = CVPixelBufferGetHeightOfPlane(pixels, 0)
+        if tracker == nil {
+            var settings = BallTracker.Settings()
+            settings.gap = max(1, Int((fps * 0.05).rounded()))
+            tracker = BallTracker(width: w, height: h, settings: settings)
+            size = CGSize(width: w, height: h)
+        }
+        tracker?.add(luma: base.assumingMemoryBound(to: UInt8.self), stride: CVPixelBufferGetBytesPerRowOfPlane(pixels, 0), time: time)
+    }
+
+    /// Điểm trên khung hình gốc -> toạ độ 0...1 trên hình đã xoay đúng chiều, gốc trên trái.
+    private static func rotate(_ p: Point2, _ o: CGImagePropertyOrientation, _ size: CGSize) -> Point2 {
+        let x = p.x / max(size.width, 1), y = p.y / max(size.height, 1)
+        switch o {
+        case .right: return Point2(1 - y, x)
+        case .left: return Point2(y, 1 - x)
+        case .down: return Point2(1 - x, 1 - y)
+        default: return Point2(x, y)
         }
     }
 
     /// Vision dùng toạ độ 0...1, gốc dưới trái.
     private func upright(_ x: Double, _ y: Double) -> Point2 {
         Point2(x * session.videoWidth, (1 - y) * session.videoHeight)
-    }
-
-    /// Bỏ các chuyển động không giống bóng: quá ngắn hoặc gần như đứng yên.
-    private func isBall(_ arc: [TrackPoint]) -> Bool {
-        guard arc.count >= 6, let a = arc.first, let b = arc.last, b.time - a.time > 0.08 else { return false }
-        let ys = arc.map(\.position.y), xs = arc.map(\.position.x)
-        return max(ys.max()! - ys.min()!, xs.max()! - xs.min()!) > session.videoWidth * 0.015
     }
 
     private static let joints: [(VNHumanBodyPoseObservation.JointName, BodyJoint)] = [

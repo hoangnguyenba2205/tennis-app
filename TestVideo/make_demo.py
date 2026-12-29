@@ -44,10 +44,21 @@ for h in hits:
         x=k/44100; n[int(h*44100)+k]+=.4*math.exp(-x/.008)*(math.sin(2*math.pi*2300*x)+random.uniform(-.6,.6))
 w=wave.open('/tmp/a.wav','wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(44100);w.writeframes(b''.join(struct.pack('<h',int(max(-1,min(1,x))*32000)) for x in n));w.close()
 pp=subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{W}x{H}','-r',str(FPS),'-i','-','-i','/tmp/a.wav','-c:v','libx264','-crf','24','-preset','veryfast','-pix_fmt','yuv420p','-c:a','aac','-shortest',out],stdin=subprocess.PIPE)
-base=bg.tobytes()
+def person(im,cx,cy,h,c,t,ph):
+    # người que dày, chân tay vung liên tục để gây nhiễu cho bộ dò bóng
+    q=ImageDraw.Draw(im);w=max(2,int(h*.09));s=math.sin(t*7+ph);k=math.sin(t*5+ph)
+    cx+=k*h*.35
+    hip=(cx,cy-h*.5);sh=(cx,cy-h*.82)
+    for e in(-1,1):
+        q.line((*hip,cx+e*h*.12+s*e*h*.1,cy-h*.25,cx+e*h*.15,cy),fill=(230,230,235),width=w)
+        q.line((*sh,cx+e*h*.18,cy-h*(.62+.1*s*e),cx+e*h*(.25+.1*s),cy-h*(.55+.35*s*e)),fill=(210,160,130),width=w)
+    q.line((*hip,*sh),fill=c,width=int(h*.22));q.ellipse((cx-h*.07,cy-h,cx+h*.07,cy-h*.86),fill=(200,150,120))
 for i in range(D*FPS):
+    im=bg.copy();t=i/FPS
+    x,y,z=pr(-2.5,.3,0);person(im,x,y,f*1.8/z,(200,40,40),t,0)
+    x,y,z=pr(1.5,L+1,0);person(im,x,y,f*1.8/z,(40,60,200),t,1.7)
     if i in pos:
-        im=bg.copy();x,y,z=pr(*pos[i]);r=max(1.5,f*.0335/z);ImageDraw.Draw(im).ellipse((x-r,y-r,x+r,y+r),fill=(225,245,70));pp.stdin.write(im.tobytes())
-    else: pp.stdin.write(base)
+        x,y,z=pr(*pos[i]);r=max(1.5,f*.0335/z);ImageDraw.Draw(im).ellipse((x-r,y-r,x+r,y+r),fill=(225,245,70))
+    pp.stdin.write(im.tobytes())
 pp.stdin.close();pp.wait()
 print('cal',json.dumps([[round(v,1) for v in pr(x,y,0)[:2]] for x,y in((-S,0),(S,0),(S,L),(-S,L))]))

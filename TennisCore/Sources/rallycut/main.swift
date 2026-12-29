@@ -1,8 +1,35 @@
 import Foundation
 import TennisCore
 
-// Thử phần cắt pha trên máy tính:
+// Thử trên máy tính, không cần iPhone.
+// Cắt pha:
 //   ffmpeg -i tran.mp4 -vn -ac 1 -ar 16000 -f f32le - | swift run -c release rallycut
+// Dò bóng trong một đoạn (1920x1080, 60 hình/giây; thêm 8 số là toạ độ 4 điểm serviceToBaseline nếu có):
+//   ffmpeg -ss 10 -t 8 -i tran.mp4 -vf scale=1920:1080,format=gray -f rawvideo - | swift run -c release rallycut ball 1920 1080 60
+let args = CommandLine.arguments
+if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]), let fps = Double(args[4]) {
+    var tracker = BallTracker(width: w, height: h)
+    var n = 0, spent = 0.0
+    while true {
+        let data = FileHandle.standardInput.readData(ofLength: w * h)
+        if data.count < w * h { break }
+        let t = Date()
+        data.withUnsafeBytes { tracker.add(luma: $0.bindMemory(to: UInt8.self).baseAddress!, stride: w, time: Double(n) / fps) }
+        spent += Date().timeIntervalSince(t)
+        n += 1
+    }
+    let arcs = tracker.finish()
+    print(String(format: "%d khung, %.1f ms mỗi khung, %d đoạn bay", n, spent / Double(max(n, 1)) * 1000, arcs.count))
+    let xy = args.dropFirst(5).compactMap(Double.init)
+    let camera = xy.count == 8 ? CourtCalibration(preset: .serviceToBaseline, imagePoints: stride(from: 0, to: 8, by: 2).map { Point2(xy[$0], xy[$0 + 1]) },
+                                                  imageWidth: Double(w), imageHeight: Double(h)).camera : nil
+    for a in arcs { print(String(format: "  đoạn %.2f-%.2f  %d điểm  (%.0f,%.0f)->(%.0f,%.0f)", a[0].time, a.last!.time, a.count, a[0].position.x, a[0].position.y, a.last!.position.x, a.last!.position.y)) }
+    for s in ShotBuilder(camera: camera, imageWidth: Double(w)).build(arcs: arcs) {
+        print("  cú \(s.start)-\(s.end) xa=\(String(describing: s.awayFromCamera)) lưới=\(String(describing: s.netClearance)) nảy=\(String(describing: s.landing)) km/h=\(String(describing: s.speed)) xoáy=\(String(describing: s.spinClass))")
+    }
+    exit(0)
+}
+
 var detector = AudioHitDetector(sampleRate: 16000)
 var count = 0
 var rest = Data()

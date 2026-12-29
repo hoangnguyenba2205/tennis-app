@@ -80,28 +80,30 @@ public struct ShotBuilder: Sendable {
         var isRebound = false
         for (i, arc) in sorted.enumerated() {
             let last = arc[arc.count - 1]
-            var landing: Point2?
             var nextIsRebound = false
             if i + 1 < sorted.count, let junction = bounce(from: arc, to: sorted[i + 1]) {
                 let spot = camera.ground(junction.position)
-                let sameWay = flights[i].flatMap { a in flights[i + 1].map { b in (a.v0.y > 0) == (b.v0.y > 0) } }
-                // Đổi chiều nghĩa là có người đánh, không phải nảy.
-                if let spot, sameWay != false, spot.y > -6, spot.y < Court.length + 6, abs(spot.x) < 9 {
-                    nextIsRebound = true
-                    if !isRebound { landing = spot }
-                    if !isRebound, let better = BallFlight.fit(arc, camera: camera, landing: (junction.time, spot)),
-                       better.isPlausible(until: last.time, tolerance: tolerance * 2) {
-                        shots.append(shot(arc, better, landing))
-                        isRebound = true
-                        continue
+                if let spot, spot.y > -6, spot.y < Court.length + 6, abs(spot.x) < 9,
+                   let before = BallFlight.fit(arc, camera: camera, landing: (junction.time, spot)),
+                   before.isPlausible(until: last.time, tolerance: tolerance * 2) {
+                    // Ghim điểm nảy rồi mới xét chiều bay tiếp: đổi chiều nghĩa là có người đánh, không phải nảy.
+                    let after = BallFlight.fit(sorted[i + 1], camera: camera, landing: (junction.time, spot))
+                    if after == nil || (after!.v0.y > 0) == (before.v0.y > 0) {
+                        nextIsRebound = true
+                        if !isRebound {
+                            shots.append(shot(arc, before, spot))
+                            isRebound = true
+                            continue
+                        }
                     }
                 }
             }
             if isRebound, !shots.isEmpty {
                 // Đoạn sau khi nảy: nối vào cú trước để vẽ cho liền.
                 shots[shots.count - 1].points += arc
-            } else {
-                shots.append(shot(arc, flights[i], landing))
+            } else if flights[i] != nil {
+                // Đã biết sân mà không khớp đường bay nào hợp lý thì là tay chân hoặc vật khác.
+                shots.append(shot(arc, flights[i], nil))
             }
             isRebound = nextIsRebound
         }
@@ -142,7 +144,7 @@ public struct ShotBuilder: Sendable {
     private func bounce(from a: [TrackPoint], to b: [TrackPoint]) -> TrackPoint? {
         let end = a[a.count - 1], start = b[0]
         let gap = start.time - end.time
-        guard gap > -0.05, gap < 0.25, end.position.distance(to: start.position) < imageWidth * 0.06 else { return nil }
+        guard gap > -0.05, gap < 0.35, end.position.distance(to: start.position) < imageWidth * 0.08 else { return nil }
         let falling = end.position.y - a[a.count - 3].position.y
         let rising = b[2].position.y - start.position.y
         guard falling > 0, rising < falling else { return nil }
