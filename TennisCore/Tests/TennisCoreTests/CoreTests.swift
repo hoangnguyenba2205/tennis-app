@@ -212,6 +212,58 @@ final class CoreTests: XCTestCase {
         XCTAssertGreaterThan(arcs.map(\.count).reduce(0, +), 45)
     }
 
+    /// Video 30 hình/giây, sân bên cạnh cũng đang đánh, có người vung tay ngay chỗ bóng bay tới.
+    func testFollowsOwnCourtAtThirtyFrames() throws {
+        var rng = Rng(s: 3)
+        let main = fly(from: Vec3(-1, 22, 1), v: Vec3(1.2, -20, 5.5), start: 0.4, noise: 0, rng: &rng)
+        let rebound = fly(from: Vec3(main.landing.x, main.landing.y, 0.04), v: Vec3(0.8, -10, 5), start: main.points.last!.time + 1 / 60, noise: 0, rng: &rng)
+        let other = fly(from: Vec3(16, 2, 1), v: Vec3(-0.5, 16, 7), start: 0.2, noise: 0, rng: &rng)
+        let own = main.points + rebound.points
+        let w = 1920, h = 1080, cam = try XCTUnwrap(camera())
+        var settings = BallTracker.Settings()
+        settings.gap = 2; settings.frameRate = 30; settings.camera = cam
+        var tracker = BallTracker(width: w, height: h, settings: settings)
+        for i in 0..<75 {
+            let t = Double(i) / 30
+            var frame = [UInt8](repeating: 90, count: w * h)
+            func box(_ c: Point2, _ bw: Int, _ bh: Int, _ v: UInt8) {
+                let x = Int(c.x.rounded()) - bw / 2, y = Int(c.y.rounded()) - bh / 2
+                for yy in max(0, y)..<max(0, y, min(h, y + bh)) { for xx in max(0, x)..<max(0, x, min(w, x + bw)) { frame[yy * w + xx] = v } }
+            }
+            let end = own.last!.position
+            box(Point2(end.x + 40 + 25 * sin(Double(i) / 3), end.y + 150), 90, 260, 170)
+            for points in [own, other.points] {
+                if let p = points.min(by: { abs($0.time - t) < abs($1.time - t) }), abs(p.time - t) < 0.01 { box(p.position, 7, 7, 225) }
+            }
+            tracker.add(luma: frame, stride: w, time: t)
+        }
+        let arcs = tracker.finish()
+        let found = arcs.flatMap { $0 }
+        XCTAssertGreaterThan(found.count, 25)
+        for p in found {
+            let near = own.min { abs($0.time - p.time) < abs($1.time - p.time) }!
+            XCTAssertLessThan(p.position.distance(to: near.position), 25, "lúc \(p.time) bám nhầm vật khác")
+        }
+        let shot = try XCTUnwrap(ShotBuilder(camera: cam, imageWidth: Double(w)).build(arcs: arcs).first { $0.landing != nil })
+        XCTAssertEqual(shot.landing!.y, main.landing.y, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(shot.speed) / 3.6, Vec3(1.2, -20, 5.5).length, accuracy: 4)
+    }
+
+    func testCourtMustAgreeAcrossFrames() throws {
+        func result(_ dx: Double, _ match: Double) throws -> CourtDetector.Result {
+            let points = CalibrationPreset.serviceToBaseline.worldPoints.map { p -> Point2 in
+                let q = project(Vec3(p.x, p.y, 0)); return Point2(q.x + dx, q.y)
+            }
+            let c = CourtCalibration(preset: .serviceToBaseline, imagePoints: points, imageWidth: 1920, imageHeight: 1080)
+            return CourtDetector.Result(calibration: c, camera: try XCTUnwrap(c.camera), match: match, score: match)
+        }
+        let picked = try XCTUnwrap(CourtDetector.agreed([result(0, 0.7), result(3, 0.72), result(200, 0.9)]))
+        XCTAssertEqual(picked.match, 0.72, "hai khung giống nhau đáng tin hơn một khung lẻ")
+        XCTAssertNil(CourtDetector.agreed([try result(0, 0.62)]))
+        XCTAssertNotNil(CourtDetector.agreed([try result(0, 0.8)]))
+        XCTAssertNil(CourtDetector.agreed([]))
+    }
+
     // MARK: Tư thế
 
     func pose(_ t: Double, wrist: Point2, elbow: Point2 = Point2(150, 160), bentKnee: Bool) -> PoseFrame {

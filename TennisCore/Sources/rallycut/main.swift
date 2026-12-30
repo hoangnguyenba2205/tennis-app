@@ -36,6 +36,10 @@ if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]
     settings.gap = max(1, Int((fps * 0.05).rounded()))   // như trong app
     let xy = args.dropFirst(5).compactMap(Double.init)
     if xy.count == 8 { settings.groundFrom = min(xy[5], xy[7]) }
+    settings.frameRate = fps
+    let camera = xy.count == 8 ? CourtCalibration(preset: .serviceToBaseline, imagePoints: stride(from: 0, to: 8, by: 2).map { Point2(xy[$0], xy[$0 + 1]) },
+                                                  imageWidth: Double(w), imageHeight: Double(h)).camera : nil
+    settings.camera = camera
     var tracker = BallTracker(width: w, height: h, settings: settings)
     var n = 0, spent = 0.0
     while true {
@@ -49,11 +53,11 @@ if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]
     let arcs = tracker.finish()
     for r in VisualSegmenter.segment(arcs: arcs, duration: Double(n) / fps) { print(String(format: "  pha theo hình %.1f-%.1f", r.start, r.end)) }
     print(String(format: "%d khung, %.1f ms mỗi khung, %d đoạn bay", n, spent / Double(max(n, 1)) * 1000, arcs.count))
-    let camera = xy.count == 8 ? CourtCalibration(preset: .serviceToBaseline, imagePoints: stride(from: 0, to: 8, by: 2).map { Point2(xy[$0], xy[$0 + 1]) },
-                                                  imageWidth: Double(w), imageHeight: Double(h)).camera : nil
-    for a in arcs { print(String(format: "  đoạn %.2f-%.2f  %d điểm  (%.0f,%.0f)->(%.0f,%.0f)", a[0].time, a.last!.time, a.count, a[0].position.x, a[0].position.y, a.last!.position.x, a.last!.position.y)) }
+    for a in arcs { print(String(format: "  đoạn %.2f-%.2f  %d điểm  (%.0f,%.0f)->(%.0f,%.0f)", a[0].time, a.last!.time, a.count, a[0].position.x, a[0].position.y, a.last!.position.x, a.last!.position.y))
+        if camera == nil, ProcessInfo.processInfo.environment["POINTS"] != nil { print("   ·", a.map { String(format: "%.3f %.1f %.1f", $0.time, $0.position.x, $0.position.y) }.joined(separator: ";")) } }
     for s in ShotBuilder(camera: camera, imageWidth: Double(w)).build(arcs: arcs) {
         print("  cú \(s.start)-\(s.end) xa=\(String(describing: s.awayFromCamera)) lưới=\(String(describing: s.netClearance)) nảy=\(String(describing: s.landing)) km/h=\(String(describing: s.speed)) xoáy=\(String(describing: s.spinClass))")
+        if camera != nil, ProcessInfo.processInfo.environment["POINTS"] != nil { print("   ·", s.points.map { String(format: "%.3f %.1f %.1f", $0.time, $0.position.x, $0.position.y) }.joined(separator: ";")) }
     }
     exit(0)
 }
@@ -80,3 +84,4 @@ for (i, r) in rallies.enumerated() {
     print(String(format: "%3d  %8.1f -> %8.1f  (%d tiếng)", i + 1, r.start, r.end, r.hits.count))
     print("     tiếng:", r.hits.map { String(format: "%.2f", $0) }.joined(separator: " "))
 }
+if ProcessInfo.processInfo.environment["POINTS"] != nil { print("mạnh:", hits.map { String(format: "%.2f:%.0f", $0.time, $0.strength) }.joined(separator: " ")) }

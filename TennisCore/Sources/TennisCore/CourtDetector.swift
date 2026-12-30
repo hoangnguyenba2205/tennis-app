@@ -11,6 +11,18 @@ public struct CourtDetector: Sendable {
         var score: Double
     }
 
+    /// Chọn sân từ nhiều khung của cùng một video. Máy đứng yên thì sân thật hiện ở cùng một chỗ trong nhiều khung,
+    /// còn nhận nhầm thường mỗi khung một kiểu. Chỉ thấy một lần thì phải khớp thật rõ mới tin.
+    public static func agreed(_ results: [Result]) -> Result? {
+        func same(_ a: Result, _ b: Result) -> Bool {
+            zip(a.calibration.imagePoints, b.calibration.imagePoints).allSatisfy { $0.distance(to: $1) < a.calibration.imageWidth * 0.02 }
+        }
+        let groups = results.map { r in results.filter { same(r, $0) } }
+        guard let most = groups.map(\.count).max(),
+              let best = groups.filter({ $0.count == most }).flatMap({ $0 }).max(by: { $0.match < $1.match }) else { return nil }
+        return most >= 2 || best.match >= 0.75 ? best : nil
+    }
+
     /// Mức khớp tối thiểu để coi là đã thấy sân.
     public var minMatch = 0.6
     public init() {}

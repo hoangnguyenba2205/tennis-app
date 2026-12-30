@@ -127,8 +127,14 @@ final class RallyAnalyzer {
         if tracker == nil {
             var settings = BallTracker.Settings()
             settings.gap = max(1, Int((fps * 0.05).rounded()))
-            if isUpright, let far = session.calibration?.imagePoints.suffix(2).map(\.y).min() {
-                settings.groundFrom = far * Double(h) / max(1, session.videoHeight)
+            settings.frameRate = fps > 1 ? fps : 60
+            if isUpright, var court = session.calibration {
+                // Sân tính theo cỡ video gốc, còn khung hình ở đây có thể đã thu nhỏ.
+                let sx = Double(w) / max(1, session.videoWidth), sy = Double(h) / max(1, session.videoHeight)
+                court.imagePoints = court.imagePoints.map { Point2($0.x * sx, $0.y * sy) }
+                court.imageWidth = Double(w); court.imageHeight = Double(h)
+                settings.groundFrom = court.imagePoints.suffix(2).map(\.y).min()
+                settings.camera = court.camera
             }
             tracker = BallTracker(width: w, height: h, settings: settings)
             size = CGSize(width: w, height: h)

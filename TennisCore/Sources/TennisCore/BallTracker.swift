@@ -14,6 +14,10 @@ public struct BallTracker {
         /// Hàng pixel của vạch cuối sân bên kia, nếu biết. Dưới hàng này nền là mặt sân, bóng luôn sáng hơn nền
         /// nên vật tối đi là bóng đổ của người.
         public var groundFrom: Double?
+        /// Số hình mỗi giây. Video 24-30 hình/giây thì bóng nhảy xa hơn giữa hai khung và để lại ít điểm hơn.
+        public var frameRate = 60.0
+        /// Máy quay theo toạ độ của khung hình đưa vào, nếu đã biết sân. Dùng để loại bóng của sân bên cạnh.
+        public var camera: CameraModel?
         public init() {}
     }
 
@@ -23,7 +27,20 @@ public struct BallTracker {
         /// Xung quanh không có chuyển động nào khác. Tay chân người chơi hầu như không bao giờ đứng riêng.
         var isolated: Bool
     }
-    private struct Track { var frames: [Int]; var points: [Point2]; var alone: Int; var misses = 0 }
+    private struct Track {
+        var frames: [Int]
+        var points: [Point2]
+        /// Từng điểm có đứng riêng không.
+        var clear: [Bool]
+        var misses = 0
+        var alone: Int { clear.reduce(0) { $0 + ($1 ? 1 : 0) } }
+
+        /// Mất bóng cạnh người thì đường hay bám tiếp vào tay chân: bỏ phần đầu và cuối không đứng riêng.
+        func trimmed() -> Track {
+            guard let a = clear.firstIndex(of: true), let b = clear.lastIndex(of: true) else { return Track(frames: [], points: [], clear: []) }
+            return Track(frames: Array(frames[a...b]), points: Array(points[a...b]), clear: Array(clear[a...b]))
+        }
+    }
 
     private let settings: Settings
     private let width: Int, height: Int
@@ -58,9 +75,11 @@ public struct BallTracker {
     public mutating func finish() -> [[TrackPoint]] {
         done += active
         active = []
-        return done.filter(isBall).flatMap { split($0.frames, $0.points) }.filter { $0.0.count >= 6 }
+        return done.map { $0.trimmed() }.filter(isBall).flatMap { split($0.frames, $0.points) }.filter { $0.0.count >= 5 }
             .map { zip($0.0, $0.1).map { TrackPoint(time: times[$0], position: $1) } }
-            .pickedAsOneBall().joined(frame: times.count > 1 ? (times[times.count - 1] - times[0]) / Double(times.count - 1) : 1 / 60)
+            .filter(isOverCourt)
+            .pickedAsOneBall(scale: 1920 / Double(max(width, height)), camera: settings.camera, imageWidth: Double(width))
+            .joined(frame: times.count > 1 ? (times[times.count - 1] - times[0]) / Double(times.count - 1) : 1 / 60)
     }
 
     // MARK: Tìm vật chuyển động
@@ -169,6 +188,9 @@ public struct BallTracker {
 
     // MARK: Nối thành đường
 
+    /// Ít hình mỗi giây thì vận tốc trên ảnh đổi nhiều hơn giữa hai khung, nên phải nới khi nối.
+    private var slack: Double { min(2, max(1, 60 / max(settings.frameRate, 1))) }
+
     private mutating func link(_ found: [Candidate], frame: Int) {
         var free = found
         // Đường dài được chọn trước.
@@ -176,13 +198,13 @@ public struct BallTracker {
         var still: [Track] = []
         for var track in active {
             let (guess, speed) = predict(track, at: frame)
-            let gate = max(4, speed * 0.3) * (1 + 0.4 * Double(track.misses))
+            let gate = max(4 * slack, speed * min(0.5, 0.3 * slack)) * (1 + 0.4 * Double(track.misses))
             if let i = free.indices.min(by: { free[$0].position.distance(to: guess) < free[$1].position.distance(to: guess) }),
                free[i].position.distance(to: guess) <= gate {
                 track.frames.append(frame)
                 let c = free.remove(at: i)
                 track.points.append(c.position)
-                if c.isolated { track.alone += 1 }
+                track.clear.append(c.isolated)
                 track.misses = 0
                 still.append(track)
             } else {
@@ -195,7 +217,7 @@ public struct BallTracker {
         // Vật dính vào người chỉ được nối dài đường có sẵn, không được mở đường mới.
         free.removeAll { !$0.isolated }
         if loose.count == 2 {
-            let reach = Double(width) * 0.05
+            let reach = Double(max(width, height)) * min(0.1, 0.05 * 60 / max(settings.frameRate, 1))
             var used = Set<Int>()
             for b in loose[1] {
                 for a in loose[0] {
@@ -204,9 +226,9 @@ public struct BallTracker {
                     let guess = Point2(b.position.x + dx, b.position.y + dy)
                     guard let k = free.indices.filter({ !used.contains($0) })
                         .min(by: { free[$0].position.distance(to: guess) < free[$1].position.distance(to: guess) }),
-                          free[k].position.distance(to: guess) < max(1.5, d * 0.25) else { continue }
+                          free[k].position.distance(to: guess) < max(1.5 * slack, d * min(0.5, 0.25 * slack)) else { continue }
                     used.insert(k)
-                    active.append(Track(frames: [frame - 2, frame - 1, frame], points: [a.position, b.position, free[k].position], alone: 3))
+                    active.append(Track(frames: [frame - 2, frame - 1, frame], points: [a.position, b.position, free[k].position], clear: [true, true, true]))
                     break
                 }
             }
@@ -249,17 +271,29 @@ public struct BallTracker {
     }
 
     private func isBall(_ t: Track) -> Bool {
-        guard t.points.count >= 7, t.alone * 2 >= t.points.count else { return false }
         let xs = t.points.map(\.x), ys = t.points.map(\.y)
-        guard hypot(xs.max()! - xs.min()!, ys.max()! - ys.min()!) > Double(max(width, height)) * 0.02 else { return false }
+        let extent = hypot(xs.max()! - xs.min()!, ys.max()! - ys.min()!) / Double(max(width, height))
+        // Bóng bay nhanh qua gần máy chỉ kịp để lại vài điểm, nhưng các điểm cách nhau xa.
+        let fast = t.points.count >= 5 && extent > 0.05 && t.alone * 4 >= t.points.count * 3
+        guard fast || (t.points.count >= 7 && t.alone * 5 >= t.points.count * 3) else { return false }
+        let seconds = Double(t.frames[t.frames.count - 1] - t.frames[0]) / max(settings.frameRate, 1)
+        // Chim, lá cây, người đi bộ xa thì nhích chậm.
+        guard extent > 0.02, extent > 0.045 * seconds else { return false }
         // Tay chân chuyển động giật cục; bóng thì mượt.
         var rough = 0.0
         for i in 2..<t.points.count where t.frames[i] - t.frames[i - 2] == 2 {
             let a = t.points[i - 2], b = t.points[i - 1], c = t.points[i]
             let turn = hypot(a.x - 2 * b.x + c.x, a.y - 2 * b.y + c.y)
-            if turn > 2 + 0.35 * a.distance(to: c) / 2 { rough += 1 }
+            if turn > 2 * slack + min(0.6, 0.35 * slack) * a.distance(to: c) / 2 { rough += 1 }
         }
         return rough / Double(t.points.count) < 0.2
+    }
+
+    /// Tia nhìn tới bóng phải đi qua khoảng không phía trên sân này.
+    private func isOverCourt(_ arc: [TrackPoint]) -> Bool {
+        guard let camera = settings.camera else { return true }
+        let inside = arc.filter { camera.sees($0.position, x: -8.5...8.5, y: -8...(Court.length + 6), z: 0...9) }.count
+        return inside * 5 >= arc.count * 4
     }
 
     /// Tách tại chỗ vận tốc đổi đột ngột.
@@ -304,25 +338,49 @@ private extension [[TrackPoint]] {
         return result
     }
 
-    /// Mỗi lúc chỉ có một quả bóng: chọn các đoạn không chồng thời gian sao cho tổng quãng đường lớn nhất.
-    func pickedAsOneBall() -> [[TrackPoint]] {
+    /// Mỗi lúc chỉ có một quả bóng: chọn chuỗi đoạn không chồng thời gian có tổng giá trị lớn nhất.
+    /// Đoạn sau bắt đầu gần chỗ đoạn trước kết thúc thì được cộng điểm, vì đó là cùng một quả bóng.
+    /// `scale` đưa pixel về cỡ hình 1920.
+    func pickedAsOneBall(scale: Double, camera: CameraModel?, imageWidth: Double) -> [[TrackPoint]] {
         let arcs = sorted { $0[$0.count - 1].time < $1[$1.count - 1].time }
         guard !arcs.isEmpty else { return [] }
-        func value(_ a: [TrackPoint]) -> Double {
-            // Cộng theo số điểm để đoạn dài và mượt thắng các mẩu nhiễu ngắn.
-            a[0].position.distance(to: a[a.count - 1].position) + 4 * Double(a.count)
+        let values = arcs.map { a -> Double in
+            let first = a[0], last = a[a.count - 1]
+            // Cộng theo thời gian để đoạn dài và mượt thắng các mẩu nhiễu ngắn.
+            let value = first.position.distance(to: last.position) * scale + 240 * (last.time - first.time)
+            guard let camera else { return value }
+            let fits = BallFlight.fit(a, camera: camera)?.isPlausible(until: last.time, tolerance: imageWidth * 0.004) ?? false
+            return fits ? value : value * 0.4
         }
-        var best = [Double](repeating: 0, count: arcs.count + 1)
-        var previous = [Int](repeating: 0, count: arcs.count)
+        func link(_ i: Int, _ j: Int) -> Double {
+            let end = arcs[i][arcs[i].count - 1], start = arcs[j][0], gap = start.time - end.time
+            func speed(_ a: [TrackPoint]) -> Double {
+                a[0].position.distance(to: a[a.count - 1].position) / Swift.max(a[a.count - 1].time - a[0].time, 0.01)
+            }
+            let reach = (30 / scale) + 1.5 * Swift.max(speed(arcs[i]), speed(arcs[j])) * gap
+            let jump = end.position.distance(to: start.position)
+            if jump <= reach { return 120 }
+            return gap < 0.3 ? -120 : 0   // không thể nhảy sang chỗ khác ngay được
+        }
+        // best[i]: tổng lớn nhất của chuỗi kết thúc ở đoạn i; upTo[i]: lớn nhất trong các đoạn 0...i.
+        var best = values, previous = [Int](repeating: -1, count: arcs.count), upTo = [Int](repeating: 0, count: arcs.count)
         for i in arcs.indices {
             let start = arcs[i][0].time + 0.035
-            previous[i] = (0..<i).last { arcs[$0][arcs[$0].count - 1].time <= start }.map { $0 + 1 } ?? 0
-            best[i + 1] = Swift.max(best[i], best[previous[i]] + value(arcs[i]))
+            var j = i - 1, top = 0.0
+            while j >= 0 {
+                let end = arcs[j][arcs[j].count - 1].time
+                if end < start - 1.2 {   // xa quá thì không còn xét chỗ nối
+                    if best[upTo[j]] > top { top = best[upTo[j]]; previous[i] = upTo[j] }
+                    break
+                }
+                if end <= start, best[j] + link(j, i) > top { top = best[j] + link(j, i); previous[i] = j }
+                j -= 1
+            }
+            best[i] += top
+            upTo[i] = i > 0 && best[upTo[i - 1]] >= best[i] ? upTo[i - 1] : i
         }
-        var result: [[TrackPoint]] = [], i = arcs.count
-        while i > 0 {
-            if best[i] == best[i - 1] { i -= 1 } else { result.append(arcs[i - 1]); i = previous[i - 1] }
-        }
+        var result: [[TrackPoint]] = [], i = upTo[arcs.count - 1]
+        while i >= 0 { result.append(arcs[i]); i = previous[i] }
         return result.reversed()
     }
 }

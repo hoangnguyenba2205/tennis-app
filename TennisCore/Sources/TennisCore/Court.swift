@@ -113,6 +113,19 @@ public struct CameraModel: Sendable {
 
     func depth(_ p: Vec3) -> Double { rows[2].0.dot(p) + rows[2].1 }
 
+    /// Tia từ máy quay qua điểm ảnh có đi qua khối hộp này không.
+    func sees(_ p: Point2, x: ClosedRange<Double>, y: ClosedRange<Double>, z: ClosedRange<Double>) -> Bool {
+        var d = (rows[0].0 - rows[2].0 * p.x).cross(rows[1].0 - rows[2].0 * p.y)
+        if rows[2].0.dot(d) < 0 { d = d * -1 }
+        var near = 0.0, far = Double.infinity
+        for (o, v, r) in [(position.x, d.x, x), (position.y, d.y, y), (position.z, d.z, z)] {
+            if abs(v) < 1e-12 { if !r.contains(o) { return false }; continue }
+            let a = (r.lowerBound - o) / v, b = (r.upperBound - o) / v
+            near = max(near, min(a, b)); far = min(far, max(a, b))
+        }
+        return near <= far
+    }
+
     /// Điểm ảnh -> vị trí trên mặt sân. Chỉ đúng khi bóng đang chạm đất.
     public func ground(_ p: Point2) -> Point2? {
         let h = homography

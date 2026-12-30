@@ -113,11 +113,11 @@ public struct BallFlight: Sendable {
         return BallFlight(t0: t0, p0: p0, v0: v0, spin: spin, error: (sum / Double(points.count)).squareRoot())
     }
 
-    /// Kết quả có hợp lý về vật lý không.
+    /// Kết quả có hợp lý về vật lý không. Ngang quá 9 m tính từ giữa sân là bóng của sân bên cạnh.
     func isPlausible(until end: Double, tolerance: Double) -> Bool {
         let q = position(at: end)
         return error < tolerance && v0.length > 4 && v0.length < 70
             && p0.z > -0.3 && p0.z < 6 && q.z > -0.5
-            && p0.y > -8 && p0.y < Court.length + 8 && abs(p0.x) < 12 && abs(spin) < 20
+            && p0.y > -8 && p0.y < Court.length + 8 && abs(p0.x) < 9 && abs(q.x) < 9 && abs(spin) < 20
     }
 }

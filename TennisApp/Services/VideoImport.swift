@@ -56,16 +56,16 @@ enum VideoImport {
         generator.maximumSize = CGSize(width: 1920, height: 1920)
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 1)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 1)
-        var best: CourtDetector.Result?
+        var seen: [CourtDetector.Result] = []
         for part in [0.1, 0.3, 0.5, 0.7, 0.9] {
             guard !Task.isCancelled, let image = try? await generator.image(at: CMTime(seconds: session.duration * part, preferredTimescale: 600)).image,
                   let gray = grayscale(image) else { continue }
             let found = gray.pixels.withUnsafeBufferPointer {
                 CourtDetector().detect(luma: $0.baseAddress!, stride: gray.width, width: gray.width, height: gray.height)
             }
-            if let found, found.match > (best?.match ?? 0) { best = found }
+            if let found { seen.append(found) }
         }
-        guard var result = best else { return nil }
+        guard var result = CourtDetector.agreed(seen) else { return nil }
         // Đưa về đúng cỡ video gốc.
         let k = session.videoWidth / result.calibration.imageWidth
         result.calibration = CourtCalibration(preset: result.calibration.preset, imagePoints: result.calibration.imagePoints.map { Point2($0.x * k, $0.y * k) },
