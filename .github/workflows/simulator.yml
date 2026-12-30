@@ -41,7 +41,9 @@ jobs:
             sleep 7
             xcrun simctl io "$UDID" screenshot "shots/$t.png" 2> /dev/null
           done
-          ls ~/Library/Logs/DiagnosticReports | grep -i tennis || echo "khong co crash"
+          C=$(ls -t ~/Library/Logs/DiagnosticReports/TennisApp* 2> /dev/null | tail -1)
+          if [ -z "$C" ]; then echo "khong co crash"; else
+            tail -n +2 "$C" | python3 -c "import json,sys;d=json.load(sys.stdin);print('CRASH',d.get('exception'),d.get('asi'));t=d['threads'][d['faultingThread']];[print('  ',f.get('symbol'),f.get('sourceFile'),f.get('sourceLine')) for f in t['frames'][:25]]"; fi
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}

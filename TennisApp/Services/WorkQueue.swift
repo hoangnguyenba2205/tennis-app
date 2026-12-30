@@ -186,14 +186,15 @@ final class WorkQueue {
     }
 
     private func report(_ value: Double) {
-        guard status != nil, value > (status?.fraction ?? 0) else { return }
-        status?.fraction = value
+        guard var now = status, value > now.fraction else { return }
+        now.fraction = value
         let spent = Date().timeIntervalSince(stepStarted)
         // Lúc cắt pha chưa biết phần phân tích dài bao nhiêu nên chưa đoán.
-        if status?.step == .analysis, spent > 3, value - stepBase > 0.01 {
+        if now.step == .analysis, spent > 3, value - stepBase > 0.01 {
             let left = spent / (value - stepBase) * (1 - value)
-            status?.remaining = status?.remaining.map { $0 * 0.8 + left * 0.2 } ?? left
+            now.remaining = now.remaining.map { $0 * 0.8 + left * 0.2 } ?? left
         }
+        status = now
         if #available(iOS 26, *), let long = longTask as? BGContinuedProcessingTask {
             long.progress.totalUnitCount = 1000
             long.progress.completedUnitCount = Int64(value * 1000)
