@@ -295,7 +295,7 @@ public struct BallTracker {
         guard fast || (t.points.count >= 7 && t.alone * 2 >= t.points.count) else { return false }
         let seconds = Double(t.frames[t.frames.count - 1] - t.frames[0]) / max(settings.frameRate, 1)
         // Chim, lá cây, người đi bộ xa thì nhích chậm.
-        guard extent > 0.02, extent > 0.045 * seconds else { return false }
+        guard extent > 0.02, extent > 0.03 * seconds else { return false }
         // Tay chân chuyển động giật cục; bóng thì mượt.
         var rough = 0.0
         for i in 2..<t.points.count where t.frames[i] - t.frames[i - 2] == 2 {

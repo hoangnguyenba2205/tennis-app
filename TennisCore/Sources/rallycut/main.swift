@@ -5,9 +5,9 @@ import TennisCore
 // Cắt pha:
 //   ffmpeg -i tran.mp4 -vn -ac 1 -ar 16000 -f f32le - | swift run -c release rallycut
 // Dò bóng trong một đoạn (1920x1080, 60 hình/giây; thêm 8 số là toạ độ 4 điểm serviceToBaseline nếu có):
-//   ffmpeg -ss 10 -t 8 -i tran.mp4 -vf scale=1920:1080,format=gray -f rawvideo - | swift run -c release rallycut ball 1920 1080 60
+//   ffmpeg -ss 10 -t 8 -i tran.mp4 -vf scale=1920:1080,extractplanes=y -f rawvideo - | swift run -c release rallycut ball 1920 1080 60
 // Tìm sân trong từng khung hình xám nối tiếp nhau (hai số cuối: khoảng tiêu cự / chiều rộng, có thể bỏ):
-//   ffmpeg -i tran.mp4 -vf fps=1/60,format=gray -f rawvideo - | swift run -c release rallycut court 1920 1080
+//   ffmpeg -i tran.mp4 -vf fps=1/60,extractplanes=y -f rawvideo - | swift run -c release rallycut court 1920 1080
 let args = CommandLine.arguments
 if args.count >= 4, args[1] == "court", let w = Int(args[2]), let h = Int(args[3]) {
     var n = 0

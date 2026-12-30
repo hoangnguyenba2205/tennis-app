@@ -12,7 +12,7 @@ Thử phần cắt pha với video thật mà không cần iPhone:
 
 Thử phần tự tìm sân (1 hình mỗi phút):
 
-    ffmpeg -i tran.mp4 -vf fps=1/60,scale=1920:1080,format=gray -f rawvideo - | swift run -c release rallycut court 1920 1080
+    ffmpeg -i tran.mp4 -vf fps=1/60,scale=1920:1080,extractplanes=y -f rawvideo - | swift run -c release rallycut court 1920 1080
 
 ## Quay và xử lý
 
