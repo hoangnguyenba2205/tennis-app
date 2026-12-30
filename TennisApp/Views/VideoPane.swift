@@ -20,6 +20,8 @@ struct VideoPane: View {
     let model: PlayerModel
     let session: Session
     let shots: [Shot]
+    /// Bên người dùng có đứng phía gần máy ở pha này không. nil: chưa biết.
+    let nearIsMine: Bool?
     @State private var zoom = 1.0
     @State private var offset = CGSize.zero
     @GestureState private var pinch = 1.0
@@ -30,7 +32,7 @@ struct VideoPane: View {
             ZStack {
                 Color.black
                 PlayerLayerView(player: model.player)
-                BallPath(shots: shots, time: model.time, videoSize: CGSize(width: session.videoWidth, height: session.videoHeight))
+                BallPath(shots: shots, nearIsMine: nearIsMine, time: model.time, videoSize: CGSize(width: session.videoWidth, height: session.videoHeight))
             }
             .scaleEffect(max(1, zoom * pinch))
             .offset(x: offset.width + drag.width, y: offset.height + drag.height)
@@ -56,9 +58,14 @@ struct VideoPane: View {
 
     @ViewBuilder private var caption: some View {
         if let shot = shots.last(where: { $0.start <= model.time && model.time < $0.end + 1.5 }), !shot.summary.isEmpty {
-            Text(shot.summary).font(.callout.weight(.semibold)).foregroundStyle(.white)
+            let team = Team(shot, nearIsMine)
+            HStack(spacing: 6) {
+                Circle().fill(team.onVideo).frame(width: 12, height: 12).accessibilityLabel(team.title(isKnown: nearIsMine != nil))
+                Text(shot.summary)
+            }
+            .font(.callout.weight(.semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.black.opacity(0.65), in: .capsule).padding(8)
+                .background(.black.opacity(0.65), in: .rect(cornerRadius: 14)).padding(8)
         }
     }
 }
@@ -67,20 +74,85 @@ extension Shot {
     /// Ví dụ: "Qua lưới 0,8 m · Sâu · ~95 km/h · Xoáy lên"
     var summary: String {
         var parts: [String] = []
-        if let c = netClearance { parts.append(c < 0 ? tr("Chạm lưới", "Hit net") : tr("Qua lưới", "Over net by") + " \(c.formatted(.number.precision(.fractionLength(1)).locale(AppLanguage.current.locale))) m") }
+        if let c = netClearance { 
+            let m = "\(c.formatted(.number.precision(.fractionLength(1)).locale(AppLanguage.current.locale))) m"
+            switch heightClass {
+            case .low: parts.append(c < 0 ? tr("Chạm lưới", "Hit net") : tr("Sát lưới \(m)", "Just \(m) over net"))
+            case .high: parts.append(tr("Bổng, qua lưới \(m)", "High, \(m) over net"))
+            default: parts.append(tr("Qua lưới \(m)", "\(m) over net"))
+            }
+        }
         if let d = depthClass { parts.append(d.title) }
         if let v = speed { parts.append("~\(Int((v / 5).rounded()) * 5) km/h") }
         if let s = spinClass { parts.append(s.title) }
         return parts.joined(separator: " · ")
     }
+}
 
-    var color: Color {
-        switch heightClass {
-        case .low: return .red
-        case .good: return .green
-        case .high: return .cyan
-        case nil: return .yellow
+/// Ai đánh cú này. Màu theo người, không theo phía sân, nên đổi sân thì màu vẫn giữ nguyên.
+/// Khi chưa biết người dùng đứng đâu, `mine` tạm là phía gần máy và chữ cũng ghi đúng như vậy.
+enum Team {
+    case mine, other, unknown
+
+    init(_ shot: Shot, _ nearIsMine: Bool?) {
+        guard let near = shot.awayFromCamera else { self = .unknown; return }
+        self = near == (nearIsMine ?? true) ? .mine : .other
+    }
+
+    /// Cam và xanh dương phân biệt được cả khi mù màu đỏ lục, và không gợi ý đúng hay sai.
+    var onVideo: Color {
+        switch self {
+        case .mine: return Color(red: 1.0, green: 0.62, blue: 0.04)
+        case .other: return Color(red: 0.39, green: 0.82, blue: 1.0)
+        case .unknown: return .white
         }
+    }
+    /// Đậm hơn, cho nền sáng.
+    var onPaper: Color {
+        switch self {
+        case .mine: return Color(red: 0.88, green: 0.46, blue: 0.0)
+        case .other: return Color(red: 0.0, green: 0.46, blue: 0.80)
+        case .unknown: return .secondary
+        }
+    }
+    func title(isKnown: Bool) -> String {
+        switch self {
+        case .mine: return isKnown ? tr("Bên bạn", "You") : tr("Phía gần máy", "Near side")
+        case .other: return isKnown ? tr("Đối thủ", "Opponent") : tr("Phía bên kia", "Far side")
+        case .unknown: return tr("Chưa rõ ai đánh", "Unknown")
+        }
+    }
+}
+
+/// Chú thích màu ngay dưới video, kèm chỗ cho biết mình đứng phía nào.
+struct TeamLegend: View {
+    let nearIsMine: Bool?
+    let choose: (Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ForEach([Team.mine, .other], id: \.self) { team in
+                HStack(spacing: 6) {
+                    Capsule().fill(team.onPaper).frame(width: 20, height: 6)
+                    Text(team.title(isKnown: nearIsMine != nil))
+                }
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Section(tr("Ở pha này, bạn đứng phía nào? Các pha khác app tự đoán theo người.", "Where are you in this rally? The app works out the others.")) {
+                    Button { choose(true) } label: { row(tr("Phía gần máy", "Near side"), nearIsMine == true) }
+                    Button { choose(false) } label: { row(tr("Phía bên kia lưới", "Far side"), nearIsMine == false) }
+                }
+            } label: {
+                Text(nearIsMine == nil ? tr("Bạn ở đâu?", "Which is you?") : tr("Đổi bên", "Swap")).fontWeight(.semibold).frame(minHeight: 44).contentShape(.rect)
+            }
+        }
+        .font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+        .padding(.horizontal)
+    }
+
+    @ViewBuilder private func row(_ title: String, _ isOn: Bool) -> some View {
+        if isOn { Label(title, systemImage: "checkmark") } else { Text(title) }
     }
 }
 
@@ -107,6 +179,7 @@ extension SpinClass {
 
 struct BallPath: View {
     let shots: [Shot]
+    let nearIsMine: Bool?
     let time: Double
     let videoSize: CGSize
 
@@ -121,7 +194,9 @@ struct BallPath: View {
                 var path = Path()
                 path.move(to: place(first.position))
                 for p in seen.dropFirst() { path.addLine(to: place(p.position)) }
-                context.stroke(path, with: .color(shot.color), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                // Viền tối để nét vẽ nổi trên cả sân xanh lẫn sân đỏ.
+                context.stroke(path, with: .color(.black.opacity(0.5)), style: StrokeStyle(lineWidth: 5.5, lineCap: .round, lineJoin: .round))
+                context.stroke(path, with: .color(Team(shot, nearIsMine).onVideo), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
                 let c = place(last.position)
                 context.fill(Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8)), with: .color(.white))
             }

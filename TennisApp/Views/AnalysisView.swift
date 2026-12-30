@@ -17,6 +17,9 @@ struct AnalysisView: View {
         // Lỗi về đường bóng chưa gắn được cho từng người, nên chỉ hiện khi xem chung.
         let findings = Report.findings(swings: swings, shots: player == nil ? shots : [])
         List {
+            #if DEBUG
+            if Demo.tab == "map" { map }
+            #endif
             Section {
                 Button(session.calibration == nil ? "Đánh dấu 4 góc sân" : "Sửa 4 góc sân", systemImage: "viewfinder", action: calibrate)
                     .disabled(busy || !session.hasVideo)
@@ -74,12 +77,7 @@ struct AnalysisView: View {
                     Text("Đây là gợi ý theo luật cố định trên tư thế, chưa thay được mắt HLV. Bấm mốc thời gian để tự xem lại.").font(.callout)
                 }
 
-                if shots.contains(where: { $0.landing != nil }) {
-                    Section("Điểm bóng nảy") {
-                        CourtMap(shots: shots).frame(height: 320)
-                        Text("Chấm đặc: bóng từ phía gần máy. Chấm rỗng: bóng từ phía xa.").font(.callout).foregroundStyle(.secondary)
-                    }
-                }
+                map
 
                 Section("Các cú đánh (\(swings.count))") {
                     ForEach(StrokeKind.allCases, id: \.self) { kind in
@@ -91,6 +89,27 @@ struct AnalysisView: View {
             }
         }
         .listStyle(.insetGrouped)
+    }
+
+    @ViewBuilder private var map: some View {
+        let sides = session.nearIsMine, isKnown = !sides.isEmpty
+        let spots = session.sure.flatMap { r in (session.analysis[r.id]?.shots ?? []).compactMap { CourtMap.Spot($0, sides[r.id]) } }
+        if !spots.isEmpty {
+            Section("Điểm bóng nảy") {
+                CourtMap(spots: spots).frame(height: 320)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach([Team.mine, .other], id: \.self) { team in
+                        HStack(spacing: 8) {
+                            Circle().strokeBorder(team.onPaper, lineWidth: team == .mine ? 6 : 2).frame(width: 12, height: 12)
+                            Text(isKnown ? (team == .mine ? tr("Bóng bên bạn đánh", "Your shots") : tr("Bóng đối thủ đánh", "Opponent's shots"))
+                                 : (team == .mine ? tr("Bóng từ phía gần máy", "Shots from the near side") : tr("Bóng từ phía bên kia", "Shots from the far side")))
+                        }
+                    }
+                    Text(isKnown ? tr("Bên bạn luôn vẽ ở nửa dưới, kể cả sau khi đổi sân.", "Your side is always drawn at the bottom, even after changing ends.")
+                         : tr("Bấm Bạn ở đâu? dưới video để tô màu theo người.", "Tap Which is you? under the video to color by player.")).foregroundStyle(.secondary)
+                }.font(.callout)
+            }
+        }
     }
 
     private func swingRow(_ swing: Swing) -> some View {
@@ -131,9 +150,17 @@ private struct NameField: View {
     var body: some View { TextField("Tên", text: $name).onSubmit { save(name) } }
 }
 
-/// Sân nhìn từ trên xuống, phía gần máy quay ở dưới.
+/// Sân nhìn từ trên xuống. Bên người dùng ở dưới; chưa biết thì phía gần máy ở dưới.
 struct CourtMap: View {
-    let shots: [Shot]
+    struct Spot {
+        let point: Point2, team: Team
+        init?(_ shot: Shot, _ nearIsMine: Bool?) {
+            guard let p = shot.landing else { return nil }
+            point = nearIsMine == false ? Point2(-p.x, Court.length - p.y) : p
+            team = Team(shot, nearIsMine)
+        }
+    }
+    let spots: [Spot]
 
     var body: some View {
         Canvas { context, size in
@@ -152,13 +179,12 @@ struct CourtMap: View {
             for y in [Court.netY - service, Court.netY + service] { line(at(-s, y), at(s, y)) }
             line(at(0, Court.netY - service), at(0, Court.netY + service))
             line(at(-d - 0.9, Court.netY), at(d + 0.9, Court.netY), 3)
-            for shot in shots {
-                guard let p = shot.landing else { continue }
-                let c = at(p.x, p.y)
+            for spot in spots {
+                let c = at(spot.point.x, spot.point.y)
                 let dot = Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8))
-                shot.awayFromCamera == true ? context.fill(dot, with: .color(shot.color)) : context.stroke(dot, with: .color(shot.color), lineWidth: 2)
+                spot.team == .mine ? context.fill(dot, with: .color(spot.team.onPaper)) : context.stroke(dot, with: .color(spot.team.onPaper), lineWidth: 2)
             }
         }
-        .accessibilityLabel("Sơ đồ \(shots.filter { $0.landing != nil }.count) điểm bóng nảy")
+        .accessibilityLabel("Sơ đồ \(spots.count) điểm bóng nảy")
     }
 }

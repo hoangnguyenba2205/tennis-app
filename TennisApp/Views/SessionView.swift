@@ -38,6 +38,7 @@ struct SessionView: View {
                     #if DEBUG
                     if Demo.tab == "analysis" { tab = .analysis }
                     if Demo.tab == "summary" { tab = .summary }
+                    if Demo.tab == "map" { tab = .analysis; store.update(id) { s in if let r = s.rallies.first { s.mark(r, isNear: false) } } }
                     if Demo.tab == "trim" { editsCut = true }
                     if Demo.tab == "court" { showsCalibration = true }
                     // Video mẫu không có pha nào chưa chắc: gán thử một pha để chụp mục này.
@@ -65,9 +66,14 @@ struct SessionView: View {
     @ViewBuilder private func content(_ session: Session) -> some View {
         let current = model.currentIndex.map { session.rallies[min($0, session.rallies.count - 1)] }
         let shots = current.flatMap { session.analysis[$0.id]?.shots } ?? []
+        let sides = session.nearIsMine
+        let shown = current ?? session.rallies.first { $0.id == focused }
         VStack(spacing: 0) {
-            VideoPane(model: model, session: session, shots: shots)
+            VideoPane(model: model, session: session, shots: shots, nearIsMine: current.flatMap { sides[$0.id] })
                 .aspectRatio(verticalSize == .compact ? nil : max(session.videoWidth / max(session.videoHeight, 1), 1), contentMode: .fit)
+            if verticalSize != .compact, let shown, session.analysis[shown.id]?.shots.isEmpty == false {
+                TeamLegend(nearIsMine: sides[shown.id]) { near in store.update(id) { $0.mark(shown, isNear: near) } }
+            }
             PlayerControls(model: model, count: session.rallies.count, editsCut: $editsCut)
             if verticalSize != .compact {
                 if editsCut, let current = session.rallies.first(where: { $0.id == focused }) {
