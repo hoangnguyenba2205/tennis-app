@@ -21,8 +21,8 @@ public struct SeenStroke: Codable, Hashable, Sendable {
     public var netClearance: Double?
     public var speed: Double?
     public var isServe = false
-    /// Số máy cùng thấy cú này.
-    public var views = 1
+    /// Số máy cùng thấy cú này, và số máy cùng thấy nó nảy gần như một chỗ.
+    public var views = 1, bounces = 0
 
     public init(start: Double, end: Double, from: CourtEnd, landing: Point2? = nil, spread: Point2? = nil, sawBounce: Bool = false,
                 netClearance: Double? = nil, speed: Double? = nil, isServe: Bool = false) {
@@ -35,7 +35,7 @@ public struct SeenStroke: Codable, Hashable, Sendable {
         guard let away = shot.awayFromCamera, (shot.trust ?? 0) >= 0.5 else { return nil }
         self.init(start: shot.start, end: shot.end, from: away ? .home : .away, netClearance: shot.netClearance, speed: shot.speed, isServe: shot.isServe ?? false)
         if let spot = shot.landing, let s = camera.groundSpread(at: spot) {
-            landing = spot; spread = s; sawBounce = true
+            landing = spot; spread = s; sawBounce = true; bounces = 1
             return
         }
         lostPast = shot.lost.map { away ? $0.y - Court.netY : Court.netY - $0.y }
@@ -101,7 +101,7 @@ public enum StrokeMerger {
         s.netClearance = near.netClearance ?? far.netClearance
         if a.sawBounce != b.sawBounce {
             let c = a.sawBounce ? a : b
-            s.landing = c.landing; s.spread = c.spread; s.sawBounce = true; s.lostPast = nil
+            s.landing = c.landing; s.spread = c.spread; s.sawBounce = true; s.lostPast = nil; s.bounces = c.bounces
         } else if let p = a.landing, let q = b.landing, let u = a.spread, let v = b.spread {
             func mix(_ p: Double, _ q: Double, _ u: Double, _ v: Double) -> (Double, Double) {
                 let wu = 1 / (u * u), wv = 1 / (v * v), m = (p * wu + q * wv) / (wu + wv)
@@ -110,6 +110,7 @@ public enum StrokeMerger {
             }
             let x = mix(p.x, q.x, u.x, v.x), y = mix(p.y, q.y, u.y, v.y)
             s.landing = Point2(x.0, y.0); s.spread = Point2(x.1, y.1)
+            if a.sawBounce, b.sawBounce { s.bounces = abs(p.y - q.y) < 2.5 * hypot(u.y, v.y) ? a.bounces + b.bounces : 1 }
         } else if s.landing == nil { s.landing = b.landing; s.spread = b.spread }
         return s
     }
@@ -165,7 +166,8 @@ public struct Referee: Sendable {
     /// `through`: đã xem hình tới giây này. `server` nil: chưa biết ai giao, lấy theo cú đầu.
     /// Trả về nil khi pha chưa xong hoặc chưa thấy pha nào.
     /// `hits`: các tiếng bóng nghe được, để biết có cú nào máy không nhìn thấy.
-    public func call(_ seen: [SeenStroke], hits: [Double] = [], server expected: CourtEnd?, through now: Double) -> Call? {
+    /// `isPair`: có hai máy, nên chỉ nói chắc khi cả hai cùng thấy chỗ nảy.
+    public func call(_ seen: [SeenStroke], hits: [Double] = [], server expected: CourtEnd?, through now: Double, isPair: Bool = false) -> Call? {
         // Bóng nảy lên sau cú trước hay bị đọc thành một cú mới: không qua lưới, không nảy, không có tiếng vợt.
         let all = hits.isEmpty ? seen : seen.filter { s in
             s.sawBounce || s.netClearance != nil || s.isServe || heard(hits, from: s.start - 0.15, to: s.start + 0.2)
@@ -184,14 +186,14 @@ public struct Referee: Sendable {
         guard now - last.end >= (missed ? patience : quiet) else { return nil }
         let opening = rally[0], server = expected ?? opening.from
         func call(_ v: Call.Verdict, _ r: Call.Reason, _ sure: Bool, _ m: Double? = nil) -> Call {
-            Call(verdict: v, reason: r, isSure: sure && !missed, start: opening.start, end: last.end, strokes: rally.count, server: server, margin: m)
+            Call(verdict: v, reason: r, isSure: sure && !missed && (!isPair || r == .net || r == .serveNet || rally[rally.count - 1].bounces > 1), start: opening.start, end: last.end, strokes: rally.count, server: server, margin: m)
         }
 
         let half = isDoubles ? Court.doublesHalf : Court.singlesHalf
         if opening.from == server {
             let box = judge(opening, half: Court.singlesHalf, depth: Court.serviceFromNet)
             // Quả giao hỏng thường vẫn được đánh trả một cái rồi mới dừng.
-            if let box, !box.isIn, box.isSure && opening.sawBounce ? rally.count <= 2 : rally.count == 1 && !missed { return call(.fault, .serveOut, box.isSure && opening.sawBounce, box.margin) }
+            if let box, !box.isIn, box.isSure && opening.sawBounce ? rally.count <= 2 : rally.count == 1 && !missed { return call(.fault, .serveOut, box.isSure && opening.sawBounce && box.margin < 2.5 && rally.count == 1, box.margin) }
             if rally.count == 1, !missed {
                 if stopped(opening) { return call(.fault, .serveNet, opening.views > 1 && !opening.sawBounce) }
                 guard let box else { return call(.fault, .unclear, false) }

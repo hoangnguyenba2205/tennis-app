@@ -112,13 +112,15 @@ final class Umpire {
         guard isRunning, let score, score.match.state.winner == nil else { return }
         var strokes = mine.strokes, hits = mine.hits, through = mine.through
         // Máy kia chậm quá 2,5 giây thì không chờ nữa.
+        var isPair = false
         if isLinked, let offset = sync.offset, theirs.through - offset > mine.through - 2.5 {
             strokes = StrokeMerger.merge(strokes, theirs.strokes.map { $0.flipped().shifted(by: -offset) })
             hits = (hits + theirs.hits.map { $0 - offset }).sorted()
             through = min(through, theirs.through - offset)
+            isPair = true
         }
         if let t = talking { hits.removeAll { t.contains($0) } }
-        guard let call = referee.call(strokes.filter { $0.start > closed }, hits: hits.filter { $0 > closed }, server: score.serverEnd, through: through) else { return }
+        guard let call = referee.call(strokes.filter { $0.start > closed }, hits: hits.filter { $0 > closed }, server: score.serverEnd, through: through, isPair: isPair) else { return }
         shut(at: call.end + 0.3)
         guard let entry = self.score?.add(call) else { return }
         changed()
@@ -201,14 +203,14 @@ final class Umpire {
 
     #if DEBUG
     /// Màn mẫu để chụp trên máy ảo.
-    static func sample(_ role: Role, sure: Bool) -> Umpire {
+    static func sample(_ role: Role, sure: Bool, isLinked: Bool = true) -> Umpire {
         var m = Match(names: ["Mình", "Đối thủ"], rules: .init(setsToWin: 1))
         m.startedAt = Date().addingTimeInterval(-1500)
         let u = Umpire(role: role, match: m, speaks: false, code: "4821")
         for _ in 0..<4 { u.score?.add(.point(.a)) }
         for s in [Side.b, .a, .a] { u.score?.add(.point(s)) }
         u.score?.add(Call(verdict: .point(.home), reason: .out, isSure: sure, start: 0, end: 3, strokes: 5, server: .away, margin: sure ? 0.8 : 0.1))
-        u.linkState = .connected
+        u.linkState = isLinked ? .connected : .searching
         u.otherSeesCourt = true
         u.otherIsRecording = true
         return u

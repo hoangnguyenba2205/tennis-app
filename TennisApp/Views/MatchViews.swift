@@ -46,13 +46,13 @@ struct MatchesView: View {
             #if DEBUG
             .onAppear {
                 switch Demo.tab {
-                case "newmatch": showsNew = true
+                case "newmatch": UserDefaults.standard.set("main", forKey: "scoring"); showsNew = true
                 case "join": showsJoin = true
                 default: break
                 }
             }
             .fullScreenCover(isPresented: .constant(Demo.tab.hasPrefix("ump"))) {
-                RecordView(onSaved: { _ in }, umpire: .sample(Demo.tab == "ump3" ? .second : .main, sure: Demo.tab != "ump2"), sample: Demo.tab == "ump1" ? .framing : .board)
+                RecordView(onSaved: { _ in }, umpire: .sample(Demo.tab == "ump3" ? .second : .main, sure: Demo.tab != "ump2", isLinked: Demo.tab != "ump1"), sample: Demo.tab == "ump1" ? .framing : .board)
             }
             #endif
             .sheet(isPresented: $showsNew) {

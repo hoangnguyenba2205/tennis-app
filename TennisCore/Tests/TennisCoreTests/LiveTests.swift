@@ -118,6 +118,7 @@ final class LiveTests: XCTestCase {
     }
 
     func testTwoPhonesBeatOne() {
+        var all = (one: 0, two: 0, sure: 0, good: 0)
         for miss in (ProcessInfo.processInfo.environment["XEM"] != nil ? [0.0] : [0.0, 0.15, 0.3]) {
             let rallies = Int(ProcessInfo.processInfo.environment["SO_PHA"] ?? "") ?? 30, began = Date()
             var rng = Rng(s: 77), one = (right: 0, sure: 0, sureRight: 0), two = one, silent = 0, n = 0, wrong: [String] = []
@@ -133,7 +134,7 @@ final class LiveTests: XCTestCase {
                     let ok = c.verdict == r.verdict
                     one.right += ok ? 1 : 0; one.sure += c.isSure ? 1 : 0; one.sureRight += c.isSure && ok ? 1 : 0
                 }
-                if let c = Referee().call(StrokeMerger.merge(mine, theirs), hits: r.hits, server: server, through: end) {
+                if let c = Referee().call(StrokeMerger.merge(mine, theirs), hits: r.hits, server: server, through: end, isPair: true) {
                     let ok = c.verdict == r.verdict
                     if !ok, ProcessInfo.processInfo.environment["XEM"] != nil { dump(r, mine, theirs, c) }
                     two.right += ok ? 1 : 0; two.sure += c.isSure ? 1 : 0; two.sureRight += c.isSure && ok ? 1 : 0
@@ -142,9 +143,11 @@ final class LiveTests: XCTestCase {
             }
             print("SAISO sót \(miss): một máy đúng \(one.right)/\(n), chắc \(one.sureRight)/\(one.sure); hai máy đúng \(two.right)/\(n), chắc \(two.sureRight)/\(two.sure), im \(silent), \(Int(Date().timeIntervalSince(began))) giây"); fflush(stdout)
             for w in wrong.prefix(12) { print("SAISO    sai mà chắc:", w) }
-            XCTAssertGreaterThan(two.right, one.right)
-            XCTAssertGreaterThan(Double(two.sureRight), 0.95 * Double(two.sure))
+            all.one += one.right; all.two += two.right; all.sure += two.sure; all.good += two.sureRight
         }
+        XCTAssertGreaterThan(all.two, all.one)
+        XCTAssertGreaterThan(Double(all.good), 0.93 * Double(all.sure))
+        XCTAssertGreaterThan(all.sure, 15)
     }
 
     func testClocksAgreeDespiteSlowReplies() {

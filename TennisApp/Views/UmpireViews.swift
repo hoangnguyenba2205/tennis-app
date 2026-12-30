@@ -105,7 +105,7 @@ struct UmpireBoard: View {
         case nil: who = tr("Đánh lại, không tính", "Replayed, not counted")
         }
         guard let c = e.call else { return who }
-        let far = c.margin.map { abs($0) < 5 ? tr(", ước tính cách vạch \(abs($0).formatted(.number.precision(.fractionLength(1)))) m", ", about \(abs($0).formatted(.number.precision(.fractionLength(1)))) m") : "" } ?? ""
+        let far = c.margin.map { abs($0) < 5 ? tr(", ước tính cách vạch \(abs($0).formatted(.number.precision(.fractionLength(1)).locale(AppLanguage.current.locale))) m", ", about \(abs($0).formatted(.number.precision(.fractionLength(1)).locale(AppLanguage.current.locale))) m") : "" } ?? ""
         switch c.reason {
         case .out, .serveOut: return who + tr(". Bóng ra ngoài", ". Ball out") + far
         case .net, .serveNet: return who + tr(". Bóng chạm lưới", ". Into the net")
