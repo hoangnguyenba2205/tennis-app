@@ -21,6 +21,16 @@ public struct Shot: Identifiable, Codable, Hashable, Sendable {
     /// Độ tin đây là một cú đánh thật, dùng khi cắt pha: cao khi thấy rõ bóng nảy, âm khi đường bay không giống cú đánh.
     /// nil: không biết sân nên không xét được.
     public var trust: Double?
+    /// Chỗ bóng sẽ rơi nếu bay tiếp, tính từ đường bay khi không thấy lúc nảy. Kém chắc hơn `landing` nhiều.
+    public var reach: Point2?
+    /// Khoảng thời gian phải đoán từ lúc mất dấu bóng tới lúc rơi, giây.
+    public var reachGap: Double?
+    /// Chỗ bóng ở trên mặt sân lúc mất dấu, khi không thấy bóng nảy.
+    public var lost: Point2?
+    /// Bóng rời vợt trên cao như giao bóng.
+    public var isServe: Bool?
+    /// Lúc bóng nảy.
+    public var bounceTime: Double?
 
     public init(id: UUID = UUID(), points: [TrackPoint], awayFromCamera: Bool? = nil,
                 netClearance: Double? = nil, landing: Point2? = nil,
@@ -102,6 +112,7 @@ public struct ShotBuilder: Sendable {
         var isHeard = false
         /// Thấy rõ bóng đi xuống rồi bật lên trên ảnh.
         var bounceSeen = false
+        var isServe = false
     }
 
     /// `hits`: thời điểm các tiếng va, dùng để biết bóng rời vợt lúc nào khi mấy khung đầu bị khuất.
@@ -207,7 +218,7 @@ public struct ShotBuilder: Sendable {
                         }
                     }
                     if cost < best?.score ?? .infinity {
-                        best = Reading(flight: fit.flight, score: cost, landing: bounce.flatMap { b in landing.map { (b.time, $0, count) } }, usesNext: usesNext, contact: contact, isHeard: !heard.isEmpty)
+                        best = Reading(flight: fit.flight, score: cost, landing: bounce.flatMap { b in landing.map { (b.time, $0, count) } }, usesNext: usesNext, contact: contact, isHeard: !heard.isEmpty, isServe: serve)
                     }
                 }
                 consider(arc.count, nil, [], usesNext: false)
@@ -316,7 +327,16 @@ public struct ShotBuilder: Sendable {
         guard abs(v.y) > tuning.leastForward, seen >= (r.isHeard ? tuning.leastHeard : tuning.leastSeen) else { s.landing = nil; return s }
         s.trust = 0.5 + (r.bounceSeen ? 0.5 : 0)
         s.speed = v.length * 3.6
-        if r.landing != nil { s.spin = flight.spin }
+        s.isServe = r.isServe
+        s.bounceTime = r.landing?.time
+        if r.landing != nil { s.spin = flight.spin } else {
+            let last = arc[arc.count - 1].time
+            var time = last, p = flight.position(at: last), u = flight.velocity(at: last)
+            while p.z > 0.033, time < last + 1.5 { BallFlight.step(&p, &u, 0.01, spin: flight.spin, side: flight.side); time += 0.01 }
+            let gone = flight.position(at: last)
+            s.lost = Point2(gone.x, gone.y)
+            if p.z <= 0.05 { s.reach = Point2(p.x, p.y); s.reachGap = time - last }
+        }
         // Lúc bóng qua mặt phẳng lưới, chỉ trong đoạn thực sự nhìn thấy (nới 0,15 s).
         let end = (r.landing?.time ?? arc[arc.count - 1].time) + 0.15
         var t = r.contact, previous = flight.position(at: t)

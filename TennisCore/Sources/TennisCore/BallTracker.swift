@@ -99,6 +99,17 @@ public struct BallTracker {
         if let candidates { link(candidates, frame: times.count - 1 - settings.gap) }
     }
 
+    /// Bản chỉ có các đường đã nối, không kèm khung hình, để tính kết quả tạm ở hàng đợi khác trong lúc vẫn quay.
+    public func snapshot() -> BallTracker {
+        var copy = self
+        copy.history = []
+        copy.motion = []
+        return copy
+    }
+
+    /// Bỏ các đường đã kết thúc trước `time`, để quay lâu không phình bộ nhớ.
+    public mutating func forget(before time: Double) { done.removeAll { times[$0.frames[$0.frames.count - 1]] < time } }
+
     /// Các đoạn bay, đã tách tại chỗ nảy hoặc chỗ đánh.
     public mutating func finish() -> [[TrackPoint]] {
         done += active

@@ -38,12 +38,15 @@ private struct CameraPreview: UIViewRepresentable {
 struct RecordView: View {
     @Environment(\.dismiss) private var dismiss
     let onSaved: (Session) -> Void
-    @State private var model = RecorderModel()
+    /// Có thì đây là trận app tự đếm điểm.
+    var umpire: Umpire?
+    @State private var own = RecorderModel()
+    private var model: RecorderModel { umpire?.recorder ?? own }
     @State private var flipped = false
     #if DEBUG
     /// Máy ảo không có camera: vẽ thử màn với số liệu giả.
     var sample: Sample?
-    enum Sample { case framing, bad, recording }
+    enum Sample { case framing, bad, recording, board }
     #endif
 
     private static let good = Color(red: 0.30, green: 0.85, blue: 0.45)
@@ -67,15 +70,19 @@ struct RecordView: View {
             AppDelegate.lock(.allButUpsideDown)
             UIApplication.shared.isIdleTimerDisabled = false
             model.close()
+            umpire?.close()
         }
         .task {
             #if DEBUG
             if sample != nil { return }
             #endif
             model.onSaved = { s in onSaved(s); dismiss() }
+            umpire?.open()
             await model.open()
             turn()
         }
+        .onChange(of: model.advice) { umpire?.report() }
+        .onChange(of: model.state) { umpire?.report() }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in turn() }
     }
 
@@ -102,6 +109,11 @@ struct RecordView: View {
         case .ready:
             framing(advice: model.advice, points: model.court?.calibration.imagePoints ?? [], minutes: model.minutesLeft, battery: model.battery,
                     warnings: warnings) { CameraPreview(session: model.engine.session, flipped: flipped) }
+        case .recording where umpire != nil:
+            if let umpire {
+                UmpireBoard(umpire: umpire, seconds: model.seconds,
+                            warnings: (model.moved ? [tr("Máy đã bị xê dịch, nên canh lại", "Phone has moved, check framing")] : []) + warnings) { Task { await umpire.end() } }
+            }
         case .recording:
             recording(seconds: model.seconds, rallies: model.rallies, minutes: model.minutesLeft, battery: model.battery,
                       warnings: warnings, moved: model.moved) { CameraPreview(session: model.engine.session, flipped: flipped) }
@@ -137,12 +149,14 @@ struct RecordView: View {
                 Text(advice.fix).font(.body)
                 ForEach(warnings, id: \.self) { Text($0).font(.body.bold()).foregroundStyle(Self.bad) }
                 Spacer(minLength: 0)
+                if let umpire { LinkStatus(umpire: umpire) }
                 Text(status(minutes, battery)).font(.callout)
-                Button { Task { await model.record() } } label: {
-                    Text(advice.isGood ? tr("Bắt đầu quay", "Start recording") : tr("Vẫn quay", "Record anyway"))
+                if umpire?.role != .second { Button { Task { if let umpire { await umpire.begin() } else { await model.record() } } } label: {
+                    Text(umpire == nil ? (advice.isGood ? tr("Bắt đầu quay", "Start recording") : tr("Vẫn quay", "Record anyway"))
+                         : (advice.isGood ? tr("Bắt đầu trận", "Start match") : tr("Vẫn bắt đầu", "Start anyway")))
                         .font(.title3.bold()).foregroundStyle(.black)
                         .frame(maxWidth: .infinity, minHeight: 64).background(advice.isGood ? Self.good : .white, in: .rect(cornerRadius: 14))
-                }
+                } }
             }
             .minimumScaleFactor(0.8)
             .frame(width: 250)
@@ -213,6 +227,7 @@ struct RecordView: View {
         case .framing: framing(advice: .good, points: court, minutes: 312, battery: 0.82, warnings: []) { Color(white: 0.25) }
         case .bad: framing(advice: .turnLeft, points: [], minutes: 12, battery: 0.15,
                            warnings: [tr("Pin yếu, nên cắm sạc", "Low battery, plug in"), tr("Bộ nhớ gần đầy, còn quay được 12 phút", "Storage is low, 12 min left")]) { Color(white: 0.25) }
+        case .board: if let umpire { UmpireBoard(umpire: umpire, seconds: 1500, warnings: []) {} }
         case .recording: recording(seconds: 3725, rallies: 41, minutes: 18, battery: 0.15, warnings: [tr("Pin yếu, nên cắm sạc", "Low battery, plug in")], moved: true) { Color(white: 0.25) }
         }
     }
@@ -220,14 +235,15 @@ struct RecordView: View {
 }
 
 /// Phải giữ 1 giây mới có tác dụng, để vô ý chạm vào thì không mất buổi quay.
-private struct HoldButton: View {
+struct HoldButton: View {
     let title: String
+    var height = 72.0
     let action: () -> Void
     @State private var isHeld = false
 
     var body: some View {
         Text(title).font(.title3.bold()).foregroundStyle(.white)
-            .padding(.horizontal, 26).frame(minHeight: 72)
+            .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 22).frame(minHeight: height)
             .background(alignment: .leading) {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {

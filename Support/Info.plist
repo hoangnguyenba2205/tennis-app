@@ -6,6 +6,12 @@
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).xuly</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Nối với iPhone thứ hai ở đầu sân bên kia để hai máy cùng đếm điểm.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_tennisdoi._tcp</string>
+	</array>
 	<key>CFBundleAllowMixedLocalizations</key>
 	<true/>
 </dict>

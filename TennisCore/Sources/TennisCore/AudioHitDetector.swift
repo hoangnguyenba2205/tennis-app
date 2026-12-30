@@ -33,6 +33,8 @@ public struct AudioHitDetector {
     private var energy = 0.0
     private var filled = 0
     private var envelope: [Float] = []
+    /// Số khung đã bỏ ở đầu khi nghe lâu.
+    private var dropped = 0
 
     public init(sampleRate: Double, settings: Settings = Settings()) {
         self.settings = settings
@@ -57,6 +59,13 @@ public struct AudioHitDetector {
 
     public mutating func append(_ samples: [Float]) {
         samples.withUnsafeBufferPointer { append($0) }
+    }
+
+    /// Chỉ giữ `seconds` giây cuối, để nghe cả trận mà mỗi lần tính vẫn nhanh.
+    public mutating func keep(last seconds: Double) {
+        let block = max(1, Int(0.5 / (Double(frameLength) / sampleRate)))
+        let extra = (envelope.count - Int(seconds * sampleRate / Double(frameLength))) / block * block
+        if extra > 0 { envelope.removeFirst(extra); dropped += extra }
     }
 
     public func finish() -> [Hit] {
@@ -90,7 +99,7 @@ public struct AudioHitDetector {
             for j in i..<min(i + 4, env.count) where env[j] > env[peak] { peak = j }
             let after = min(peak + decayFrames, env.count - 1)
             if Double(env[peak] - env[after]) >= settings.minDecay {
-                hits.append(Hit(time: Double(i) * frame, strength: Double(env[peak] - floors[peak / block])))
+                hits.append(Hit(time: Double(i + dropped) * frame, strength: Double(env[peak] - floors[peak / block])))
                 i += max(1, refractoryFrames)
             } else {
                 i = peak + 1

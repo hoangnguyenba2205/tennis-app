@@ -54,6 +54,8 @@ public struct Match: Identifiable, Codable, Hashable, Sendable {
     public mutating func point(to side: Side) { if state.winner == nil { events.append(.point(side)) } }
     public mutating func fault() { if state.winner == nil { events.append(.fault) } }
     public mutating func undo() { _ = events.popLast() }
+    /// Ghi lại toàn bộ diễn biến, dùng khi sửa một điểm ở giữa.
+    public mutating func replay(_ new: [Event]) { events = new }
 
     public var state: MatchState {
         var s = MatchState(rules: rules, server: firstServer)
@@ -72,6 +74,8 @@ public struct MatchState: Hashable, Sendable {
     public private(set) var serves = [0, 0]
     public private(set) var doubleFaults = [0, 0]
     public private(set) var totalPoints = 0
+    /// Số lần hai bên đã đổi sân theo luật: sau các game lẻ, và mỗi 6 điểm trong tie-break.
+    public private(set) var endChanges = 0
     /// Người giao đầu game hiện tại; trong tie-break thì đổi theo điểm.
     private var gameServer: Side
 
@@ -128,13 +132,18 @@ public struct MatchState: Hashable, Sendable {
         points[i] += 1
         if inTiebreak {
             let superTiebreak = isSuperTiebreak
-            guard points[i] >= (superTiebreak ? 10 : 7), points[i] - points[j] >= 2 else { return }
+            guard points[i] >= (superTiebreak ? 10 : 7), points[i] - points[j] >= 2 else {
+                if (points[0] + points[1]) % 6 == 0 { endChanges += 1 }
+                return
+            }
             let final = points
             games[i] += 1
+            if (games[0] + games[1]) % 2 == 1 { endChanges += 1 }
             finishSet(tiebreak: final)
         } else {
             guard points[i] >= 4, points[i] - points[j] >= (rules.noAd ? 1 : 2) else { return }
             games[i] += 1
+            if (games[0] + games[1]) % 2 == 1 { endChanges += 1 }
             if games[i] >= 6, games[i] - games[j] >= 2 { finishSet(tiebreak: nil) }
         }
         points = [0, 0]

@@ -5,6 +5,9 @@ struct MatchesView: View {
     @Environment(Store.self) private var store
     @State private var showsNew = false
     @State private var path: [UUID] = []
+    @Environment(WorkQueue.self) private var work
+    @State private var umpire: Umpire?
+    @State private var showsJoin = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -26,34 +29,95 @@ struct MatchesView: View {
             }
             .navigationTitle("Tính điểm")
             .navigationDestination(for: UUID.self) { ScoreView(id: $0) }
-            .toolbar { Button("Trận mới") { showsNew = true } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button(tr("Làm máy phụ", "Second phone")) { showsJoin = true } }
+                ToolbarItem(placement: .topBarTrailing) { Button("Trận mới") { showsNew = true } }
+            }
+            .sheet(isPresented: $showsJoin) { JoinView { open(Umpire(role: .second, code: $0)) } }
+            .fullScreenCover(isPresented: Binding(get: { umpire != nil }, set: { if !$0 { umpire = nil } })) {
+                if let umpire {
+                    RecordView(onSaved: { s in
+                        store.add(s)
+                        work.add(s.id)
+                        if let id = umpire.score?.match.id, store.match(id) != nil { path = [id] }
+                    }, umpire: umpire)
+                }
+            }
+            #if DEBUG
+            .onAppear {
+                switch Demo.tab {
+                case "newmatch": showsNew = true
+                case "join": showsJoin = true
+                default: break
+                }
+            }
+            .fullScreenCover(isPresented: .constant(Demo.tab.hasPrefix("ump"))) {
+                RecordView(onSaved: { _ in }, umpire: .sample(Demo.tab == "ump3" ? .second : .main, sure: Demo.tab != "ump2"), sample: Demo.tab == "ump1" ? .framing : .board)
+            }
+            #endif
             .sheet(isPresented: $showsNew) {
-                NewMatchView { match in
-                    store.add(match)
-                    path = [match.id]
+                NewMatchView { match, umpire in
+                    if let umpire { open(umpire) } else { store.add(match); path = [match.id] }
                 }
             }
         }
+    }
+
+    /// Chờ tờ nhập liệu đóng xong rồi mới mở màn quay, mở chồng thì iOS bỏ qua.
+    private func open(_ new: Umpire) {
+        new.onScore = { m in
+            if store.match(m.id) == nil { store.add(m) } else { store.update(match: m.id) { $0 = m } }
+        }
+        Task { try? await Task.sleep(for: .seconds(0.6)); umpire = new }
     }
 }
 
 private struct NewMatchView: View {
     @Environment(\.dismiss) private var dismiss
-    let start: (Match) -> Void
+    let start: (Match, Umpire?) -> Void
     @AppStorage("teamA") private var a = "Mình"
     @AppStorage("teamB") private var b = "Đối thủ"
     @AppStorage("setsToWin") private var setsToWin = 1
     @AppStorage("noAd") private var noAd = false
     @AppStorage("superTiebreak") private var superTiebreak = false
     @State private var first = Side.a
+    @AppStorage("scoring") private var scoring = "tay"
+    @AppStorage("isDoubles") private var isDoubles = false
+    @AppStorage("changesEnds") private var changesEnds = true
+    @AppStorage("speaks") private var speaks = true
+    @State private var near = Side.a
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker(tr("Ai đếm điểm", "Who keeps score"), selection: $scoring) {
+                        Text(tr("Tự bấm", "I tap")).tag("tay")
+                        Text(tr("App, 1 máy", "App, 1 phone")).tag("solo")
+                        Text(tr("App, 2 máy", "App, 2 phones")).tag("main")
+                    }.pickerStyle(.segmented)
+                } header: { Text(tr("Ai đếm điểm", "Who keeps score")) } footer: {
+                    if scoring != "tay" {
+                        Text(scoring == "main"
+                             ? tr("Mỗi máy một đầu sân, sau vạch cuối sân. Máy này là máy chính. Bản thử: pha nào app chưa chắc sẽ hỏi lại bạn.",
+                                  "One phone behind each baseline. This is the main phone. Trial feature: the app asks when it is not sure.")
+                             : tr("Đặt máy sau vạch cuối sân. Một máy hay bỏ sót bóng nên sẽ hỏi lại nhiều hơn hai máy.",
+                                  "Place the phone behind the baseline. One phone misses more balls, so it asks more often than two."))
+                        .font(.callout)
+                    }
+                }
                 Section("Hai bên (đánh đôi thì ghi cả hai tên)") {
                     TextField("Bên 1", text: $a)
                     TextField("Bên 2", text: $b)
                     Picker("Giao trước", selection: $first) { Text(a).tag(Side.a); Text(b).tag(Side.b) }
+                }
+                if scoring != "tay" {
+                    Section(tr("Trên sân", "On court")) {
+                        Picker(tr("Đứng phía máy này lúc đầu", "Starts at this phone's end"), selection: $near) { Text(a).tag(Side.a); Text(b).tag(Side.b) }
+                        Toggle(tr("Đổi sân sau game lẻ", "Change ends after odd games"), isOn: $changesEnds)
+                        Toggle(tr("Đánh đôi", "Doubles"), isOn: $isDoubles)
+                        Toggle(tr("Đọc to tỉ số", "Speak the score"), isOn: $speaks)
+                    }
                 }
                 Section("Luật") {
                     Picker("Số set", selection: $setsToWin) { Text("1 set").tag(1); Text("Thắng 2 trong 3").tag(2) }
@@ -67,7 +131,10 @@ private struct NewMatchView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Bắt đầu") {
                         dismiss()
-                        start(Match(names: [a, b], rules: .init(setsToWin: setsToWin, noAd: noAd, superTiebreak: superTiebreak), firstServer: first))
+                        let match = Match(names: [a, b], rules: .init(setsToWin: setsToWin, noAd: noAd, superTiebreak: superTiebreak), firstServer: first)
+                        start(match, Umpire.Role(rawValue: scoring).map {
+                            Umpire(role: $0, match: match, firstEnd: near == .a ? .home : .away, changesEnds: changesEnds, isDoubles: isDoubles, speaks: speaks)
+                        })
                     }
                 }
             }

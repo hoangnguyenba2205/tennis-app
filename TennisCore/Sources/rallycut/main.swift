@@ -57,6 +57,45 @@ if args.count >= 13, args[1] == "pose", let w = Double(args[3]), let h = Double(
     }
     exit(0)
 }
+// Trọng tài: chạy lại một buổi đúng như lúc đang quay, mỗi giây hỏi một lần. REPLAY=, AUDIO= như trên.
+if args.count >= 13, args[1] == "referee", let w = Double(args[2]), let h = Double(args[3]), let fps = Double(args[4]) {
+    let xy = args.dropFirst(5).compactMap(Double.init)
+    let court = CourtCalibration(preset: .serviceToBaseline, imagePoints: stride(from: 0, to: 8, by: 2).map { Point2(xy[$0], xy[$0 + 1]) }, imageWidth: w, imageHeight: h)
+    guard var watcher = LiveWatcher(calibration: court, frameRate: fps), let data = FileManager.default.contents(atPath: env("REPLAY") ?? "") else { fatalError("thiếu sân hoặc REPLAY") }
+    var ear = AudioHitDetector(sampleRate: 16000)
+    let sound = env("AUDIO").flatMap { FileManager.default.contents(atPath: $0) }.map { $0.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } } ?? []
+    let v = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    var i = 0, n = 0, heard = 0, closed = 0.0, worst = 0.0, total = 0.0
+    while i < v.count {
+        let count = Int(v[i]); i += 1
+        let found = count < 0 ? nil : (0..<count).map { k -> BallTracker.Candidate in
+            let o = i + k * 4
+            return .init(position: Point2(Double(v[o]), Double(v[o + 1])), weight: Double(v[o + 2]), isolated: v[o + 3] > 0)
+        }
+        i += max(0, count) * 4
+        let time = Double(n) / fps
+        watcher.add(candidates: found, time: time)
+        n += 1
+        guard n % Int(fps) == 0 else { continue }
+        let upTo = min(sound.count, Int(time * 16000))
+        if upTo > heard { ear.append(Array(sound[heard..<upTo])); heard = upTo; ear.keep(last: 90) }
+        let began = Date()
+        let since = max(closed, time - 60)
+        let sounds = ear.finish().map(\.time)
+        let strokes = watcher.pending(since: since).strokes(hits: sounds)
+        let spent = Date().timeIntervalSince(began)
+        worst = max(worst, spent); total += spent
+        if let c = Referee().call(strokes, hits: sounds, server: nil, through: time) {
+            print(String(format: "GOI %.2f %.2f bao %.1f", c.start, c.end, time), c.verdict, c.reason.rawValue, c.isSure ? "chac" : "ngo", c.strokes, "giao=\(c.server)", c.margin.map { String(format: "%.2f", $0) } ?? "-")
+            if env("TRACE") != nil { for s in strokes { print("   ", s) } }
+            closed = c.end + 0.3
+            watcher.forget(before: closed)
+        }
+        watcher.forget(before: time - 60)
+    }
+    print(String(format: "moi lan tinh: trung binh %.0f ms, lau nhat %.0f ms", total / Double(max(1, n / Int(fps))) * 1000, worst * 1000))
+    exit(0)
+}
 if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]), let fps = Double(args[4]) {
     var settings = BallTracker.Settings()
     settings.gap = max(1, Int((fps * 0.05).rounded()))   // như trong app

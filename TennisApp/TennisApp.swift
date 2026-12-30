@@ -31,7 +31,10 @@ struct TennisApp: App {
             #if DEBUG
             .onAppear {
                 if Demo.tab == "trends" { tab = 2 }
-                if Demo.tab == "matches" { tab = 1 }
+                if ["matches", "newmatch", "join"].contains(Demo.tab) || Demo.tab.hasPrefix("ump") { tab = 1 }
+                if Demo.tab == "link" {
+                    Task { try? await Umpire.linkTest().write(to: Store.documents.appendingPathComponent("link.txt"), atomically: true, encoding: .utf8) }
+                }
             }
             #endif
         }

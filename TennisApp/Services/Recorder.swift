@@ -11,6 +11,8 @@ final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var onCourt: (@Sendable (CourtDetector.Result?) -> Void)?
     var onRallies: (@Sendable (Int) -> Void)?
     var onWriteError: (@Sendable (String) -> Void)?
+    /// Các cú đánh thấy được từ lúc pha trước khép lại, tiếng bóng, và đã xem hình tới giây nào. Giờ theo đồng hồ máy.
+    var onStrokes: (@Sendable ([SeenStroke], [Double], Double) -> Void)?
 
     private let queue = DispatchQueue(label: "quay", qos: .userInitiated)
     private let lookQueue = DispatchQueue(label: "tim-san", qos: .utility)
@@ -31,6 +33,19 @@ final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var lookInterval = 0.5
     private var detector: AudioHitDetector?
     private var lastCount = 0.0
+
+    // Theo dõi bóng ngay lúc quay để đếm điểm. `watcher` chỉ dùng trên `trackQueue`.
+    private let trackQueue = DispatchQueue(label: "do-bong", qos: .userInitiated)
+    private let thinkQueue = DispatchQueue(label: "tinh-cu", qos: .userInitiated)
+    private var watcher: LiveWatcher?
+    private var lastThought = 0.0
+    private var isThinking = false
+    private var court: CourtCalibration?
+    private var waiting = 0          // số khung chờ xem, dùng trên `queue`
+    private var skip = 1, count = 0  // xem 1 trong `skip` khung, dùng trên `queue`
+    private var ear: (detector: AudioHitDetector, base: Double)?
+    private var closed = 0.0
+    private var lost = 0
 
     /// Bit mỗi giây của HEVC 1080p60: đủ nét để thấy bóng, khoảng 7 GB cho 90 phút.
     static let bitrate = 10_000_000.0
@@ -88,6 +103,76 @@ final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             session.addInput(input)
             audioOutput.setSampleBufferDelegate(self, queue: queue)
             if session.canAddOutput(audioOutput) { session.addOutput(audioOutput); hasAudio = true }
+        }
+    }
+
+    /// Bắt đầu dò bóng trực tiếp với góc sân đã khoá. nil: thôi dò.
+    func track(_ calibration: CourtCalibration?) {
+        queue.async {
+            self.court = calibration
+            self.skip = 1
+            self.lost = 0
+            self.ear = nil
+            self.renew()
+        }
+    }
+
+    /// Bỏ mọi thứ trước giây này: pha đã tính xong.
+    func close(before time: Double) { queue.async { self.closed = max(self.closed, time) } }
+
+    /// Máy nóng thì xem một nửa số khung.
+    func ease(_ isHot: Bool) {
+        queue.async {
+            guard self.court != nil, self.skip != (isHot ? 2 : 1), isHot || self.lost < 120 else { return }
+            self.skip = isHot ? 2 : 1
+            self.renew()
+        }
+    }
+
+    private func renew() {
+        let court = court, rate = fps / Double(skip)
+        trackQueue.async { self.watcher = court.flatMap { LiveWatcher(calibration: $0, frameRate: rate) }; self.lastThought = 0 }
+    }
+
+    /// Giờ của khung hình theo đồng hồ máy, để so được với máy kia.
+    private func hostTime(_ t: CMTime) -> Double {
+        guard let clock = session.synchronizationClock else { return t.seconds }
+        return CMSyncConvertTime(t, from: clock, to: CMClockGetHostTimeClock()).seconds
+    }
+
+    private func follow(_ buffer: CMSampleBuffer, _ time: CMTime) {
+        guard court != nil, let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
+        count += 1
+        guard count % skip == 0 else { return }
+        // Giữ quá nhiều khung thì máy quay hết chỗ và rớt hình trong video.
+        guard waiting < 3 else {
+            lost += 1
+            if lost == 120, skip == 1 { skip = 2; renew() }   // máy không theo kịp 60 hình mỗi giây
+            return
+        }
+        waiting += 1
+        let now = hostTime(time), closed = closed, sounds = ear
+        trackQueue.async { [weak self] in
+            guard let self else { return }
+            defer { queue.async { self.waiting -= 1 } }
+            guard watcher != nil else { return }
+            CVPixelBufferLockBaseAddress(pixels, .readOnly)
+            if let base = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) {
+                watcher?.add(luma: base.assumingMemoryBound(to: UInt8.self), stride: CVPixelBufferGetBytesPerRowOfPlane(pixels, 0), time: now)
+            }
+            CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
+            if lastThought == 0 { lastThought = now }
+            guard now - lastThought >= 1, !isThinking else { return }
+            lastThought = now
+            isThinking = true
+            let since = max(closed, now - 60)
+            watcher?.forget(before: since)
+            guard let job = watcher?.pending(since: since) else { isThinking = false; return }
+            thinkQueue.async {
+                let hits = sounds.map { e in e.detector.finish().map { $0.time + e.base }.filter { $0 >= since - 1 } } ?? []
+                self.onStrokes?(job.strokes(hits: hits), hits, now)
+                self.trackQueue.async { self.isThinking = false }
+            }
         }
     }
 
@@ -153,6 +238,8 @@ final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 self.videoInput = nil
                 self.audioInput = nil
                 self.detector = nil
+                self.court = nil
+                self.renew()
                 guard w.status == .writing, length > 0 else { w.cancelWriting(); return done.resume(returning: w.status == .failed ? length : 0) }
                 w.finishWriting { done.resume(returning: length) }
             }
@@ -172,9 +259,10 @@ final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 }
             }
             look(buffer, time.seconds)
+            if writer != nil { follow(buffer, time) }
         } else if let startedAt, writer != nil, time >= startedAt {
             if let input = audioInput, input.isReadyForMoreMediaData { input.append(buffer) }
-            listen(buffer, (time - startedAt).seconds)
+            listen(buffer, (time - startedAt).seconds, hostTime(time))
         }
     }
 
@@ -191,7 +279,7 @@ final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     /// Đếm pha gần đúng trong lúc quay; số chính thức có sau khi xử lý.
-    private func listen(_ buffer: CMSampleBuffer, _ time: Double) {
+    private func listen(_ buffer: CMSampleBuffer, _ time: Double, _ host: Double) {
         guard let format = CMSampleBufferGetFormatDescription(buffer),
               let info = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
               info.mFormatID == kAudioFormatLinearPCM, let block = CMSampleBufferGetDataBuffer(buffer) else { return }
@@ -208,6 +296,11 @@ final class CaptureEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         if detector == nil { detector = AudioHitDetector(sampleRate: info.mSampleRate) }
         detector?.append(samples)
+        if court != nil {
+            if ear == nil { ear = (AudioHitDetector(sampleRate: info.mSampleRate), host) }
+            ear?.detector.append(samples)
+            ear?.detector.keep(last: 90)
+        }
         if time - lastCount > 10, let now = detector {
             lastCount = time
             lookQueue.async { [weak self] in self?.onRallies?(RallySegmenter().segment(hits: now.finish(), duration: time).count) }
@@ -250,11 +343,15 @@ final class RecorderModel {
     @ObservationIgnored private var pending = FramingAdvice.noCourt
     @ObservationIgnored private var misses = 0
     @ObservationIgnored private var shifts = 0
-    @ObservationIgnored private var lockedCourt: CourtDetector.Result?
+    private(set) var lockedCourt: CourtDetector.Result?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var ticker: Task<Void, Never>?
     /// Gọi khi có một video đã lưu xong.
     @ObservationIgnored var onSaved: ((Session) -> Void)?
+    /// Trận tự đếm điểm: dò bóng ngay trong lúc quay.
+    @ObservationIgnored var tracksLive = false
+    /// App vừa quay vừa đọc tỉ số ra loa ngoài.
+    @ObservationIgnored var playsSound = false
 
     /// Chừa lại 500 MB để máy không bị treo vì đầy.
     static let reserve = 500_000_000.0
@@ -271,6 +368,11 @@ final class RecorderModel {
         engine.onCourt = { [weak self] r in Task { @MainActor in self?.saw(r) } }
         engine.onRallies = { [weak self] n in Task { @MainActor in self?.rallies = n } }
         engine.onWriteError = { [weak self] s in Task { @MainActor in await self?.writerFailed(s) } }
+        if playsSound {
+            engine.session.automaticallyConfiguresApplicationAudioSession = false
+            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
         do { try await engine.configure(withAudio: hasMicrophone) } catch CaptureEngine.Failure.noCamera { state = .noCamera; return } catch {
             state = .failed(tr("Không mở được máy quay: \(error.localizedDescription)", "Could not open the camera: \(error.localizedDescription)"))
             return
@@ -311,6 +413,7 @@ final class RecorderModel {
         battery = device.batteryLevel < 0 ? nil : Double(device.batteryLevel)
         isCharging = device.batteryState == .charging || device.batteryState == .full
         isHot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        if tracksLive, state == .recording { engine.ease(isHot) }
         let values = try? Store.documents.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         freeBytes = Double(values?.volumeAvailableCapacityForImportantUsage ?? 0)
     }
@@ -342,6 +445,7 @@ final class RecorderModel {
             beganAt = Date()
             seconds = 0; rallies = 0; shifts = 0; moved = false
             state = .recording
+            if tracksLive { engine.track(court?.calibration) }
         } catch {
             state = .failed(tr("Không ghi được video: \(error.localizedDescription)", "Could not record: \(error.localizedDescription)"))
         }
