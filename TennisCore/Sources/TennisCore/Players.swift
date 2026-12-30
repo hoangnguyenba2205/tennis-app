@@ -50,6 +50,8 @@ public enum PlayerFinder {
         let all = tracks.flatMap { analyzer.analyze(frames: $0, hits: hits, camera: camera) }
         var result: [Swing] = []
         for hit in hits {
+            // Tiếng bóng chạm tường hoặc nảy đất ngay sau cú đánh rơi vào lúc tay còn đang vung theo:
+            // không ai đánh được hai cú trong 0,7 giây, nên chỉ giữ cú có cổ tay nhanh hơn.
             // Nhiều người cùng cử động: người vung nhanh nhất là người đánh.
             guard var swing = all.filter({ $0.time == hit }).max(by: { $0.wristSpeed < $1.wristSpeed }) else { continue }
             if let shirt = swing.shirt {
@@ -61,6 +63,10 @@ public enum PlayerFinder {
                     players.append(player)
                     swing.player = player.id
                 }
+            }
+            if let last = result.last, hit - last.time < 0.7, last.player == swing.player {
+                if swing.wristSpeed > last.wristSpeed { result[result.count - 1] = swing }
+                continue
             }
             result.append(swing)
         }

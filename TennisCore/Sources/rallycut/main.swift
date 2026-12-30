@@ -78,4 +78,5 @@ let rallies = RallySegmenter().segment(hits: hits, duration: duration)
 print("Thời lượng \(Int(duration)) s, \(hits.count) tiếng va, \(rallies.count) pha")
 for (i, r) in rallies.enumerated() {
     print(String(format: "%3d  %8.1f -> %8.1f  (%d tiếng)", i + 1, r.start, r.end, r.hits.count))
+    print("     tiếng:", r.hits.map { String(format: "%.2f", $0) }.joined(separator: " "))
 }

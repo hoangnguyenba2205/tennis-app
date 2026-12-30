@@ -473,4 +473,21 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(r.camera.position.z, 2.4, accuracy: 0.15)
         XCTAssertEqual(r.camera.focalLength, 850, accuracy: 40)
     }
+
+    /// Mốc đo từ một video tập tường thật: tiếng vợt rồi tiếng tường sau 0,38 giây, hai cú đầu nhỏ hơn.
+    func testWallPractice() {
+        let real = [1.74, 2.12, 3.47, 3.89, 5.13, 5.52, 6.76, 7.13, 8.31, 8.67]
+        let r = RallySegmenter().segment(hits: real.map { Hit(time: $0, strength: $0 < 3 ? 18 : 32) }, duration: 12)
+        XCTAssertEqual(r.first?.hits.first, 1.74, "không được bỏ nhầm cú đầu vì tưởng là nhồi bóng")
+        // Tay vung dài từ lúc chạm bóng tới lúc bóng chạm tường: vẫn chỉ là một cú.
+        let frames = (0..<60).map { i -> [PoseFrame] in
+            let t = Double(i) / 30
+            var f = pose(t, wrist: Point2(100 + max(0, min(1, (t - 0.9) / 0.6)) * 480, 160), bentKnee: true)
+            f.shirt = [0.9, 0.9, 0.9]
+            return [f]
+        }
+        var players: [Player] = []
+        let swings = PlayerFinder.swings(tracks: PlayerFinder.tracks(frames), hits: [1.0, 1.38], analyzer: SwingAnalyzer(rightHanded: true), camera: nil, players: &players)
+        XCTAssertEqual(swings.count, 1)
+    }
 }

@@ -85,12 +85,13 @@ public struct RallySegmenter: Sendable {
     }
 
     /// Bỏ chuỗi đập bóng xuống sân trước khi giao: các tiếng đầu yếu hơn hẳn tiếng to nhất và nối nhau nhanh.
+    /// Nhồi bóng bằng tay không thể nhanh hơn 0,42 giây một nhịp; nhanh hơn là tiếng vợt rồi tiếng tường.
     private func trimServeBounces(_ group: inout [Hit]) {
         guard let peak = group.map(\.strength).max() else { return }
         var drop = 0
         while drop + 1 < group.count,
               group[drop].strength < peak - 10,
-              drop == 0 || group[drop].time - group[drop - 1].time < 1.0 {
+              drop == 0 || (0.42..<1.0).contains(group[drop].time - group[drop - 1].time) {
             drop += 1
         }
         // Một tiếng yếu đứng đầu có thể là cú của người bên kia lưới, nên chỉ cắt khi có từ 2 tiếng.
