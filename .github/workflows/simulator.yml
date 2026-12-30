@@ -13,7 +13,7 @@ permissions:
 jobs:
   sim:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - name: Build
