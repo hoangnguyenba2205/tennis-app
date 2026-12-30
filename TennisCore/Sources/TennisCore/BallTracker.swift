@@ -35,10 +35,27 @@ public struct BallTracker {
         var misses = 0
         var alone: Int { clear.reduce(0) { $0 + ($1 ? 1 : 0) } }
 
-        /// Mất bóng cạnh người thì đường hay bám tiếp vào tay chân: bỏ phần đầu và cuối không đứng riêng.
-        func trimmed() -> Track {
-            guard let a = clear.firstIndex(of: true), let b = clear.lastIndex(of: true) else { return Track(frames: [], points: [], clear: []) }
-            return Track(frames: Array(frames[a...b]), points: Array(points[a...b]), clear: Array(clear[a...b]))
+        /// Mất bóng cạnh người thì đường hay nhảy sang tay chân. Hai đầu không đứng riêng chỉ được giữ
+        /// khi vẫn đi đều như lúc còn thấy rõ bóng.
+        /// Đưa ra cả bản ngắn và bản dài; bản nào khớp đường bay thật thì được chọn sau.
+        func trimmed() -> [Track] {
+            guard let a = clear.firstIndex(of: true), let b = clear.lastIndex(of: true) else { return [] }
+            func grow(_ from: Int, _ way: Int) -> Int {
+                var i = from
+                while points.indices.contains(i + way), points.indices.contains(i - 6 * way) {
+                    // Đoán chỗ kế tiếp từ 7 điểm trước đó.
+                    let known = (0..<7).map { i - $0 * way }, t = known.map { Double(frames[$0] - frames[i]) }
+                    let x = BallTracker.polynomial(t, known.map { points[$0].x }, 2), y = BallTracker.polynomial(t, known.map { points[$0].y }, 2)
+                    let d = Double(frames[i + way] - frames[i])
+                    let guess = Point2(x[0] + x[1] * d + x[2] * d * d, y[0] + y[1] * d + y[2] * d * d)
+                    guard guess.distance(to: points[i + way]) < 2.5 + 0.1 * hypot(x[1], y[1]) * abs(d) else { break }
+                    i += way
+                }
+                return i
+            }
+            func cut(_ r: ClosedRange<Int>) -> Track { Track(frames: Array(frames[r]), points: Array(points[r]), clear: Array(clear[r])) }
+            let long = grow(a, -1)...grow(b, 1)
+            return long == a...b ? [cut(long)] : [cut(long), cut(a...b)]
         }
     }
 
@@ -75,7 +92,7 @@ public struct BallTracker {
     public mutating func finish() -> [[TrackPoint]] {
         done += active
         active = []
-        return done.map { $0.trimmed() }.filter(isBall).flatMap { split($0.frames, $0.points) }.filter { $0.0.count >= 5 }
+        return done.flatMap { $0.trimmed() }.filter(isBall).flatMap { split($0.frames, $0.points) }.filter { $0.0.count >= 5 }
             .map { zip($0.0, $0.1).map { TrackPoint(time: times[$0], position: $1) } }
             .filter(isOverCourt)
             .pickedAsOneBall(scale: 1920 / Double(max(width, height)), camera: settings.camera, imageWidth: Double(width))
