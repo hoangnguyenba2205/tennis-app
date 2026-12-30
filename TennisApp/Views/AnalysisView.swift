@@ -32,7 +32,7 @@ struct AnalysisView: View {
                 }
             } footer: {
                 if session.calibration == nil {
-                    Text("Chưa đánh dấu sân thì vẫn vẽ được đường bóng, nhưng không có độ cao, độ sâu, tốc độ và kiểu xoáy.")
+                    Text("Chưa đánh dấu sân thì vẫn vẽ được đường bóng, nhưng không có độ cao, độ sâu, tốc độ và kiểu xoáy.").font(.callout)
                 }
             }
 
@@ -61,21 +61,24 @@ struct AnalysisView: View {
                     ForEach(findings) { f in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(f.title).font(.headline)
-                            Text("\(f.count) trên \(f.total) cú").font(.subheadline).foregroundStyle(.secondary)
-                            Text(f.advice).font(.subheadline)
+                            Text("\(f.count) trên \(f.total) cú").font(.callout).foregroundStyle(.secondary)
+                            Text(f.advice).font(.callout)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack { ForEach(f.times, id: \.self) { t in
-                                    Button(t.clock) { model.seek(t); model.pause() }.buttonStyle(.bordered).font(.caption.monospacedDigit())
+                                    Button(t.clock) { model.seek(t); model.pause() }.buttonStyle(.bordered).font(.callout.monospacedDigit())
                                 } }
                             }
                         }
                     }
                 } header: { Text("Lỗi lặp lại") } footer: {
-                    Text("Đây là gợi ý theo luật cố định trên tư thế, chưa thay được mắt HLV. Bấm mốc thời gian để tự xem lại.")
+                    Text("Đây là gợi ý theo luật cố định trên tư thế, chưa thay được mắt HLV. Bấm mốc thời gian để tự xem lại.").font(.callout)
                 }
 
                 if shots.contains(where: { $0.landing != nil }) {
-                    Section("Điểm bóng nảy") { CourtMap(shots: shots).frame(height: 320) }
+                    Section("Điểm bóng nảy") {
+                        CourtMap(shots: shots).frame(height: 320)
+                        Text("Chấm đặc: bóng từ phía gần máy. Chấm rỗng: bóng từ phía xa.").font(.callout).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("Các cú đánh (\(swings.count))") {
@@ -95,7 +98,7 @@ struct AnalysisView: View {
             Button { model.seek(swing.time); model.pause() } label: {
                 VStack(alignment: .leading) {
                     Text("\(swing.time.clock)  \(swing.title)")
-                    if !swing.issues.isEmpty { Text(swing.issues.map(\.title).joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
+                    if !swing.issues.isEmpty { Text(swing.issues.map(\.title).joined(separator: ", ")).font(.callout).foregroundStyle(.orange) }
                 }
             }.tint(.primary)
             Spacer()
@@ -108,7 +111,7 @@ struct AnalysisView: View {
                         ForEach(session.players) { p in Button(p.name) { change(swing) { $0.player = p.id } } }
                     }
                 }
-            } label: { Text(session.players.first { $0.id == swing.player }?.name ?? "Sửa").font(.caption) }
+            } label: { Text(session.players.first { $0.id == swing.player }?.name ?? "Sửa").font(.callout) }
         }
         .buttonStyle(.borderless)
     }
@@ -155,9 +158,6 @@ struct CourtMap: View {
                 let dot = Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8))
                 shot.awayFromCamera == true ? context.fill(dot, with: .color(shot.color)) : context.stroke(dot, with: .color(shot.color), lineWidth: 2)
             }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            Text("Đặc: bóng từ phía gần máy\nRỗng: bóng từ phía xa").font(.caption2).foregroundStyle(.secondary)
         }
         .accessibilityLabel("Sơ đồ \(shots.filter { $0.landing != nil }.count) điểm bóng nảy")
     }

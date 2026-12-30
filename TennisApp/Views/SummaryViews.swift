@@ -11,13 +11,13 @@ struct SummaryCard: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.title3.bold())
-                Text(subtitle).font(.subheadline).opacity(0.8)
+                Text(subtitle).font(.callout).opacity(0.8)
             }
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 14) {
                 ForEach(rows, id: \.0) { row in
                     VStack(alignment: .leading) {
                         Text(row.1).font(.title2.bold().monospacedDigit())
-                        Text(row.0).font(.caption).opacity(0.8)
+                        Text(row.0).font(.callout).opacity(0.8)
                     }
                 }
             }
@@ -60,10 +60,10 @@ struct SessionSummary: View {
         return ScrollView {
             ShareableCard(card: SummaryCard(title: session.title, subtitle: "Tổng kết buổi tập", rows: rows)).padding()
             if let seconds = session.workSeconds, session.needsWork != true {
-                Text(tr("Máy xử lý buổi này mất \(seconds.clock).", "Processing took \(seconds.clock).")).font(.footnote).foregroundStyle(.secondary)
+                Text(tr("Máy xử lý buổi này mất \(seconds.clock).", "Processing took \(seconds.clock).")).font(.callout).foregroundStyle(.secondary)
             }
             if session.analyzedCount == 0 {
-                Text("Số quả giao có sau khi bấm Phân tích.").font(.footnote).foregroundStyle(.secondary)
+                Text("Số quả giao có sau khi bấm Phân tích.").font(.callout).foregroundStyle(.secondary)
             }
         }
     }
@@ -100,7 +100,7 @@ struct TrendsView: View {
                                 PointMark(x: .value("Ngày", p.date), y: .value(m.id, p.value))
                             }.frame(height: 160)
                         }
-                    } header: { Text(m.id) } footer: { Text(m.note) }
+                    } header: { Text(m.id) } footer: { Text(m.note).font(.callout) }
                 }
             }
             .navigationTitle("Tiến bộ")

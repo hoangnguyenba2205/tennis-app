@@ -9,6 +9,7 @@ struct TennisApp: App {
 
     init() {
         let store = Store()
+        UISegmentedControl.appearance().setTitleTextAttributes([.font: UIFont.preferredFont(forTextStyle: .callout)], for: .normal)
         _store = State(initialValue: store)
         _work = State(initialValue: WorkQueue(store: store))
     }
@@ -17,7 +18,7 @@ struct TennisApp: App {
         WindowGroup {
             TabView(selection: $tab) {
                 SessionsView().tabItem { Label("Buổi tập", systemImage: "video") }.tag(0)
-                MatchesView().tabItem { Label("Tính điểm", systemImage: "sportscourt") }.tag(1)
+                MatchesView().tabItem { Label("Tính điểm", systemImage: "tennis.racket") }.tag(1)
                 TrendsView().tabItem { Label("Tiến bộ", systemImage: "chart.line.uptrend.xyaxis") }.tag(2)
             }
             .environment(store)

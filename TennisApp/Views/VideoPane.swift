@@ -56,7 +56,7 @@ struct VideoPane: View {
 
     @ViewBuilder private var caption: some View {
         if let shot = shots.last(where: { $0.start <= model.time && model.time < $0.end + 1.5 }), !shot.summary.isEmpty {
-            Text(shot.summary).font(.caption.weight(.semibold)).foregroundStyle(.white)
+            Text(shot.summary).font(.callout.weight(.semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(.black.opacity(0.65), in: .capsule).padding(8)
         }
@@ -170,7 +170,7 @@ struct TrimBar: View {
             .frame(height: 44)
             Text(draft == nil ? tr("Kéo hai mép để chỉnh chỗ cắt", "Drag the edges to adjust the cut")
                  : "\(now.start.clock) - \(now.end.clock), " + tr("dài", "lasts") + " \(now.duration.formatted(.number.precision(.fractionLength(1)).locale(AppLanguage.current.locale))) s")
-                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .font(.callout).monospacedDigit().foregroundStyle(.secondary)
         }
         .padding(.horizontal)
     }
@@ -199,33 +199,36 @@ struct TrimBar: View {
 struct PlayerControls: View {
     @Bindable var model: PlayerModel
     let count: Int
+    @Binding var editsCut: Bool
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 2) {
             HStack(spacing: 0) {
                 control(tr("Pha trước", "Previous"), "backward.end.fill") { model.previous() }
-                control(tr("Lùi 1 hình", "Frame back"), "backward.frame.fill") { model.step(-1) }.buttonRepeatBehavior(.enabled)
+                control(tr("Lùi hình", "Back"), "backward.frame.fill") { model.step(-1) }.buttonRepeatBehavior(.enabled)
                 control(model.isPlaying ? tr("Dừng", "Pause") : tr("Phát", "Play"), model.isPlaying ? "pause.fill" : "play.fill") { model.toggle() }
-                control(tr("Tới 1 hình", "Frame on"), "forward.frame.fill") { model.step(1) }.buttonRepeatBehavior(.enabled)
+                control(tr("Tới hình", "Forward"), "forward.frame.fill") { model.step(1) }.buttonRepeatBehavior(.enabled)
                 control(tr("Pha sau", "Next"), "forward.end.fill") { model.next() }
             }.font(.title2)
-            HStack {
-                Text(model.currentIndex.map { tr("Pha \($0 + 1)/\(count)", "Rally \($0 + 1)/\(count)") } ?? model.time.clock).font(.caption.monospacedDigit())
+            HStack(spacing: 8) {
+                Text(model.currentIndex.map { tr("Pha \($0 + 1)/\(count)", "Rally \($0 + 1)/\(count)") } ?? model.time.clock).font(.callout.monospacedDigit())
                 Spacer()
-                Toggle(tr("Bỏ qua lúc nghỉ", "Skip breaks"), isOn: $model.skipsDeadTime).toggleStyle(.button).font(.caption)
+                Toggle(tr("Chỉnh mép", "Edit cut"), isOn: $editsCut).toggleStyle(.button).font(.callout).disabled(count == 0)
+                Toggle(tr("Bỏ lúc nghỉ", "Skip breaks"), isOn: $model.skipsDeadTime).toggleStyle(.button).font(.callout)
                 Picker("Tốc độ", selection: $model.speed) {
                     ForEach([Float(0.1), 0.25, 0.5, 1, 1.5], id: \.self) { Text("\($0.formatted())x").tag($0) }
-                }.font(.caption)
+                }.font(.callout)
             }
         }
-        .padding(.horizontal).padding(.vertical, 6)
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .padding(.horizontal).padding(.vertical, 2)
     }
 
     private func control(_ label: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon)
-                Text(label).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+                Text(label).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 52).contentShape(.rect)
         }

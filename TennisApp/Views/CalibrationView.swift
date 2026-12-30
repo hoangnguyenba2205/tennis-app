@@ -23,14 +23,14 @@ struct CalibrationView: View {
                 Picker("Bốn góc", selection: $preset) {
                     Text("Sân đơn").tag(CalibrationPreset.singles)
                     Text("Sân đôi").tag(CalibrationPreset.doubles)
-                    Text("Từ vạch giao bóng").tag(CalibrationPreset.serviceToBaseline)
+                    Text("Vạch giao").tag(CalibrationPreset.serviceToBaseline)
                 }.pickerStyle(.segmented)
                 Text(preset == .serviceToBaseline
                      ? "Dùng khi hình không thấy góc sân gần máy: hai điểm gần nằm ở chỗ vạch giao bóng gần gặp hai vạch dọc sân đơn, hai điểm xa là góc cuối sân đơn bên kia."
                      : "Kéo 4 điểm vào đúng 4 góc sân. Sai vài pixel ở hai góc xa cũng làm lệch cả mét.")
-                    .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 if let image { editor(image) } else { ProgressView().frame(maxHeight: .infinity) }
-                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                if let error { Text(error).font(.callout).foregroundStyle(.red) }
                 Spacer(minLength: 0)
             }
             .padding()
@@ -97,7 +97,7 @@ struct CalibrationView: View {
             context.stroke(cross, with: .color(.red), lineWidth: 0.5)
         }
         .frame(width: side, height: side).clipShape(.circle).overlay(Circle().stroke(.white, lineWidth: 2))
-        .overlay(alignment: .bottom) { Text(label).font(.caption2).padding(3).background(.black.opacity(0.6), in: .capsule).foregroundStyle(.white) }
+        .overlay(alignment: .bottom) { Text(label).font(.callout).padding(3).background(.black.opacity(0.6), in: .capsule).foregroundStyle(.white) }
         .allowsHitTesting(false)
     }
 

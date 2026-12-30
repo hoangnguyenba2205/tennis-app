@@ -13,7 +13,7 @@ struct MatchesView: View {
                     NavigationLink(value: m.id) {
                         VStack(alignment: .leading) {
                             Text(m.names.joined(separator: " - ")).font(.headline)
-                            Text(m.scoreLine).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(m.scoreLine).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -21,12 +21,12 @@ struct MatchesView: View {
             }
             .overlay {
                 if store.matches.isEmpty {
-                    ContentUnavailableView("Chưa có trận nào", systemImage: "sportscourt", description: Text("Bấm dấu cộng để bắt đầu tính điểm."))
+                    ContentUnavailableView("Chưa có trận nào", systemImage: "tennis.racket", description: Text("Bấm Trận mới để bắt đầu tính điểm."))
                 }
             }
             .navigationTitle("Tính điểm")
             .navigationDestination(for: UUID.self) { ScoreView(id: $0) }
-            .toolbar { Button("Trận mới", systemImage: "plus") { showsNew = true } }
+            .toolbar { Button("Trận mới") { showsNew = true } }
             .sheet(isPresented: $showsNew) {
                 NewMatchView { match in
                     store.add(match)
@@ -109,7 +109,7 @@ struct ScoreView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text(match.names[side.rawValue]).font(.title2.bold())
-                            Text(state.server == side ? "Đang giao" : " ").font(.subheadline)
+                            Text(state.server == side ? "Đang giao" : " ").font(.callout)
                         }
                         Spacer()
                         Text(state.pointText(side)).font(.system(size: 72, weight: .bold)).monospacedDigit()

@@ -17,6 +17,7 @@ struct SessionsView: View {
     @State private var showsRecorder = false
     @State private var picked: PhotosPickerItem?
     @State private var showsFiles = false
+    @State private var showsPhotos = false
     @State private var isImporting = false
     @State private var message: String?
     @State private var backup: JSONFile?
@@ -37,7 +38,7 @@ struct SessionsView: View {
                     ContentUnavailableView {
                         Label("Chưa có buổi tập nào", systemImage: "video.badge.plus")
                     } description: {
-                        Text("Đặt máy cố định sau vạch cuối sân, càng cao càng tốt, rồi bấm Quay buổi mới. Có video sẵn thì bấm dấu cộng để nhập.")
+                        Text("Đặt máy cố định sau vạch cuối sân, càng cao càng tốt, rồi bấm Quay buổi mới. Có video sẵn thì bấm Nhập video.")
                     } actions: {
                         Button(tr("Xem thử buổi mẫu", "Try the sample session"), action: addSample).font(.headline).frame(minHeight: 44)
                     }
@@ -66,20 +67,21 @@ struct SessionsView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Menu("Sao lưu", systemImage: "externaldrive") {
+                    Menu(tr("Sao lưu", "Backup")) {
                         Button("Sao lưu dữ liệu ra Tệp hoặc OneDrive", systemImage: "square.and.arrow.up") {
                             do { backup = JSONFile(data: try store.backupData()) } catch { message = error.localizedDescription }
                         }
                         Button("Khôi phục từ bản sao lưu", systemImage: "square.and.arrow.down") { showsRestore = true }
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Nhập từ Tệp", systemImage: "folder") { showsFiles = true }
-                    PhotosPicker(selection: $picked, matching: .videos, preferredItemEncoding: .current) {
-                        Label("Nhập từ Ảnh", systemImage: "plus")
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu(tr("Nhập video", "Import video")) {
+                        Button(tr("Từ Ảnh", "From Photos"), systemImage: "photo") { showsPhotos = true }
+                        Button(tr("Từ Tệp", "From Files"), systemImage: "folder") { showsFiles = true }
                     }
                 }
             }
+            .photosPicker(isPresented: $showsPhotos, selection: $picked, matching: .videos, preferredItemEncoding: .current)
             .disabled(isImporting)
         }
         #if DEBUG
@@ -140,13 +142,13 @@ struct SessionsView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(s.title).font(.headline)
             Text(s.detectionDone ? "\(s.sure.count) pha, dài \(s.duration.clock)" : "Chưa cắt pha, dài \(s.duration.clock)")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.secondary)
             if let now = work.status, now.session == s.id {
-                ProgressView(value: now.fraction) { Text("\(now.title). \(now.remainingText)").font(.caption) }
+                ProgressView(value: now.fraction) { Text("\(now.title). \(now.remainingText)").font(.callout) }
             } else if s.needsWork == true, s.hasVideo {
-                Text(tr("Đang chờ xử lý", "Waiting")).font(.caption).foregroundStyle(.secondary)
+                Text(tr("Đang chờ xử lý", "Waiting")).font(.callout).foregroundStyle(.secondary)
             }
-            if !s.hasVideo { Text("Thiếu video").font(.caption).foregroundStyle(.orange) }
+            if !s.hasVideo { Text("Thiếu video").font(.callout).foregroundStyle(.orange) }
         }
     }
 

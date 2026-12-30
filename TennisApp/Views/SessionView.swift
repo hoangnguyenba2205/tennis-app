@@ -18,6 +18,8 @@ struct SessionView: View {
     @State private var showsRelink = false
     /// Pha đang chỉnh: giữ nguyên cả khi kéo mép ra ngoài pha.
     @State private var focused: UUID?
+    /// Dải chỉnh mép chỉ mở khi cần, để nhường chỗ cho danh sách.
+    @State private var editsCut = false
     @State private var undo: (rally: Rally, analysis: RallyAnalysis?)?
 
     init(session: Session) {
@@ -30,11 +32,13 @@ struct SessionView: View {
             content(session)
                 .navigationTitle(session.title)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .tabBar)   // thanh dưới cùng đè lên danh sách pha
                 .onAppear {
                     model.rallies = session.rallies
                     #if DEBUG
                     if Demo.tab == "analysis" { tab = .analysis }
                     if Demo.tab == "summary" { tab = .summary }
+                    if Demo.tab == "trim" { editsCut = true }
                     if Demo.tab == "court" { showsCalibration = true }
                     // Video mẫu không có pha nào chưa chắc: gán thử một pha để chụp mục này.
                     if Demo.tab == "unsure" { store.update(id) { s in if !s.rallies.isEmpty { s.rallies[s.rallies.count - 1].isUnsure = true } } }
@@ -64,9 +68,9 @@ struct SessionView: View {
         VStack(spacing: 0) {
             VideoPane(model: model, session: session, shots: shots)
                 .aspectRatio(verticalSize == .compact ? nil : max(session.videoWidth / max(session.videoHeight, 1), 1), contentMode: .fit)
-            PlayerControls(model: model, count: session.rallies.count)
+            PlayerControls(model: model, count: session.rallies.count, editsCut: $editsCut)
             if verticalSize != .compact {
-                if let current = session.rallies.first(where: { $0.id == focused }) {
+                if editsCut, let current = session.rallies.first(where: { $0.id == focused }) {
                     TrimBar(model: model, rally: current, limits: session.rallies.limits(of: current.id, duration: session.duration)) { trim(session, $0) }
                         .id(current.id)
                 }
@@ -76,38 +80,38 @@ struct SessionView: View {
                 }
                 if let progress {
                     HStack {
-                        ProgressView(value: progress.value) { Text(progress.text).font(.caption) }
+                        ProgressView(value: progress.value) { Text(progress.text).font(.callout) }
                         Button("Dừng") { work?.cancel() }
                     }.padding(.horizontal).padding(.vertical, 6)
                 }
                 if let now = queue.status, now.session == id {
                     HStack {
-                        ProgressView(value: now.fraction) { Text("\(now.title). \(now.remainingText)").font(.caption) }
+                        ProgressView(value: now.fraction) { Text("\(now.title). \(now.remainingText)").font(.callout) }
                         Button(tr("Dừng", "Stop")) { queue.cancel(id) }
                     }.padding(.horizontal).padding(.vertical, 6)
                 }
                 if let error = queue.errors[id] {
                     HStack {
-                        Text(error).font(.footnote)
+                        Text(error).font(.callout)
                         Button(tr("Thử lại", "Try again")) { queue.add(id) }
                     }.padding(.horizontal).padding(.vertical, 6)
                 }
                 if session.cutBySight == true {
                     Text(tr("Không nghe được tiếng bóng nên pha được cắt theo hình. Nên xem lại hai mép từng pha.",
                             "No ball sound was found, so rallies were cut from the picture. Check the edges of each rally."))
-                        .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 4)
+                        .font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 4)
                 }
                 if let framing = session.framing, !framing.isGood {
                     Text("\(framing.title). " + (framing.isUsable
                         ? tr("Vẫn phân tích được, số đo kém chính xác hơn.", "Analysis works, measurements are less accurate.")
                         : tr("Chưa đo được tốc độ và điểm rơi. Vào Phân tích để tự đánh dấu sân.", "Speed and landing spots are unavailable. Open Analysis to mark the court.")))
-                        .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 4)
+                        .font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 4)
                 }
                 if !session.hasVideo {
                     Button("Thiếu video, bấm để chọn lại") { showsRelink = true }.padding(8)
                 }
                 Picker("Mục", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }
-                    .pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8)
+                    .pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
                 switch tab {
                 case .rallies:
                     RallyList(session: session, model: model, busy: progress != nil || queue.isWorking(on: id),
@@ -215,22 +219,6 @@ struct RallyList: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                if !session.unsure.isEmpty {
-                    Section {
-                        Text(tr("\(session.unsure.count) pha máy chưa chắc, có thể chỉ là nhặt bóng hoặc sân bên cạnh. Chưa tính vào số liệu cho tới khi bạn bấm Giữ.",
-                                "\(session.unsure.count) rallies are uncertain and may be ball pickup or the next court. They are left out of the numbers until you tap Keep."))
-                        Button(tr("Bỏ hết các pha chưa chắc", "Remove all uncertain rallies"), role: .destructive) { asksToDrop = true }
-                            .frame(minHeight: 44).disabled(busy)
-                            .confirmationDialog(tr("Bỏ \(session.unsure.count) pha chưa chắc?", "Remove \(session.unsure.count) uncertain rallies?"), isPresented: $asksToDrop, titleVisibility: .visible) {
-                                Button(tr("Bỏ hết", "Remove all"), role: .destructive) {
-                                    store.update(session.id) { s in
-                                        for r in s.unsure { s.analysis[r.id] = nil }
-                                        s.rallies.removeAll { $0.isUnsure == true }
-                                    }
-                                }
-                            } message: { Text(tr("Video gốc vẫn còn.", "The original video is kept.")) }
-                    }
-                }
                 Section {
                     ForEach(Array(session.rallies.enumerated()), id: \.element.id) { i, rally in
                         row(i, rally).id(rally.id)
@@ -239,7 +227,7 @@ struct RallyList: View {
                     HStack {
                         Text("\(session.sure.count) pha, \(session.stats.playTime.clock) bóng sống")
                         Spacer()
-                        Button("Ghép pha hay", action: highlights).disabled(busy || session.rallies.isEmpty).font(.caption)
+                        Button("Ghép pha hay", action: highlights).disabled(busy || session.rallies.isEmpty).font(.callout)
                     }
                 }
                 Section("Cắt chưa đúng?") {
@@ -249,14 +237,37 @@ struct RallyList: View {
                     }
                     Toggle("Giữ cả quả giao hỏng", isOn: Binding(get: { session.keepSingleHits }, set: { v in store.update(session.id) { $0.keepSingleHits = v } }))
                     Button("Cắt lại từ đầu", role: .destructive, action: detect).disabled(busy || !session.hasVideo)
-                    Text("Cắt lại sẽ bỏ các chỉnh sửa và kết quả phân tích của buổi này.").font(.caption).foregroundStyle(.secondary)
+                    Text("Cắt lại sẽ bỏ các chỉnh sửa và kết quả phân tích của buổi này.").font(.callout).foregroundStyle(.secondary)
                 }
             }
             .listStyle(.insetGrouped)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .safeAreaInset(edge: .top, spacing: 0) { if !session.unsure.isEmpty { unsureNote } }
             .onChange(of: model.currentIndex) { _, i in
                 if let i, session.rallies.indices.contains(i) { withAnimation { proxy.scrollTo(session.rallies[i].id) } }
             }
         }
+    }
+
+    /// Nằm cố định trên danh sách, vì danh sách tự cuộn theo pha đang xem.
+    private var unsureNote: some View {
+        HStack(spacing: 12) {
+            Text(tr("\(session.unsure.count) pha máy chưa chắc, chưa tính vào số liệu. Bấm Giữ nếu đúng là pha bóng.",
+                    "\(session.unsure.count) uncertain rallies, not counted yet. Tap Keep if it is a real rally."))
+                .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+            Button(tr("Bỏ hết", "Remove all"), role: .destructive) { asksToDrop = true }
+                .buttonStyle(.bordered).frame(minHeight: 44).disabled(busy)
+                .confirmationDialog(tr("Bỏ \(session.unsure.count) pha chưa chắc?", "Remove \(session.unsure.count) uncertain rallies?"), isPresented: $asksToDrop, titleVisibility: .visible) {
+                    Button(tr("Bỏ hết", "Remove all"), role: .destructive) {
+                        store.update(session.id) { s in
+                            for r in s.unsure { s.analysis[r.id] = nil }
+                            s.rallies.removeAll { $0.isUnsure == true }
+                        }
+                    }
+                } message: { Text(tr("Video gốc vẫn còn.", "The original video is kept.")) }
+        }
+        .padding(.horizontal).padding(.vertical, 8)
+        .background(Color(.systemBackground))
     }
 
     private func row(_ i: Int, _ rally: Rally) -> some View {
@@ -265,7 +276,7 @@ struct RallyList: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Pha \(i + 1)").font(.body.weight(model.currentIndex == i ? .bold : .regular))
                     Text("\(rally.start.clock), dài \(Int(rally.duration.rounded())) giây, \(rally.hits.count) tiếng bóng")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary)
                     if rally.isUnsure == true { Text(tr("Chưa chắc là pha bóng", "Not sure this is a rally")).font(.callout) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
