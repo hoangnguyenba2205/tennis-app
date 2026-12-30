@@ -5,15 +5,16 @@ on:
     inputs:
       # Máy arm64 hay phải xếp hàng lâu; macos-26-intel cũng miễn phí với repo công khai.
       runner: { description: "Loại máy", default: "macos-26" }
+      wait: { description: "Số giây chờ trước mỗi ảnh; máy Intel chậm nên để 30", default: "7" }
 concurrency:
-  group: sim
+  group: sim-${{ inputs.runner }}
   cancel-in-progress: true
 permissions:
   contents: write
 jobs:
   sim:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - name: Build
@@ -38,7 +39,7 @@ jobs:
           cat "$DATA/Documents/demo.txt" || true
           for t in rallies analysis map summary home court rec1 rec2 rec3 matches newmatch join ump1 ump2 ump3 trends trim unsure; do
             SIMCTL_CHILD_DEMO_TAB=$t xcrun simctl launch --terminate-running-process "$UDID" $B > /dev/null
-            sleep 7
+            sleep ${{ inputs.wait }}
             xcrun simctl io "$UDID" screenshot "shots/$t.png" 2> /dev/null
           done
           SIMCTL_CHILD_DEMO_TAB=link xcrun simctl launch --terminate-running-process "$UDID" $B > /dev/null
