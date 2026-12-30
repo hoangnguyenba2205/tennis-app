@@ -36,6 +36,8 @@ struct SessionView: View {
                     if Demo.tab == "analysis" { tab = .analysis }
                     if Demo.tab == "summary" { tab = .summary }
                     if Demo.tab == "court" { showsCalibration = true }
+                    // Video mẫu không có pha nào chưa chắc: gán thử một pha để chụp mục này.
+                    if Demo.tab == "unsure" { store.update(id) { s in if !s.rallies.isEmpty { s.rallies[s.rallies.count - 1].isUnsure = true } } }
                     if !Demo.tab.isEmpty { model.seek(3.7) }
                     #endif
                     if !session.detectionDone, session.hasVideo, session.needsWork != true { queue.add(id) }
