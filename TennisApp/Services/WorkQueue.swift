@@ -162,7 +162,13 @@ final class WorkQueue {
                 let here = await VideoImport.following(now, at: looks)
                 return try await RallyAnalyzer.scan(here, part, hits: sight.hits.map(\.time), progress: report)
             } progress: { [weak self] v in self?.report(0.12 + 0.38 * (before + v * length(part)) / all) }
-            store.update(id) { $0.sight?.shots += found.shots; $0.sight?.cues = ($0.sight?.cues ?? []) + found.cues; $0.sight?.done += 1 }
+            store.update(id) { s in
+                guard var sight = s.sight else { return }
+                sight.shots += found.shots
+                sight.cues = (sight.cues ?? []) + found.cues
+                sight.done += 1
+                s.sight = sight
+            }
         }
         store.update(id) { s in
             guard let sight = s.sight else { return }
