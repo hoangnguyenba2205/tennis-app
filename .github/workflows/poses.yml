@@ -1,25 +1,22 @@
 name: Poses
-# Chạy tay. Nhận tư thế trên video thử công khai, để so loại cú với nhãn có sẵn. Mốc thời gian nằm ở release "thu-nghiem".
+# Chạy tay. Nhận tư thế trên video thử công khai, để so loại cú với nhãn có sẵn. Mốc thời gian ở Tools/moc, kết quả in ra nhật ký (gzip, base64).
 on:
   workflow_dispatch:
     inputs:
       videos: { description: "Số video, cách nhau bằng dấu cách", default: "012" }
       seconds: { description: "Số giây tối đa mỗi video", default: "240" }
 permissions:
-  contents: write
+  contents: read
 jobs:
   poses:
     runs-on: macos-26
     timeout-minutes: 30
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
       - run: |
           swiftc -O Tools/poses.swift -o poses
-          gh release download thu-nghiem -p 'moc-*.txt'
           for v in ${{ inputs.videos }}; do
             curl -sfL -o v.mp4 "https://huggingface.co/datasets/BrianGuo/Tennis_Data/resolve/main/$v.mp4"
-            ./poses v.mp4 "moc-$v.txt" "tuthe-$v.txt" ${{ inputs.seconds }}
-            gzip -f "tuthe-$v.txt"; gh release upload thu-nghiem "tuthe-$v.txt.gz" --clobber
+            ./poses v.mp4 "Tools/moc/moc-$v.txt" "tuthe-$v.txt" ${{ inputs.seconds }}
+            echo "BATDAU $v"; gzip -9c "tuthe-$v.txt" | base64 -b 4000; echo "KETTHUC"
           done

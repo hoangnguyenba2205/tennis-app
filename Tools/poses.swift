@@ -10,6 +10,10 @@ let times = try String(contentsOfFile: a[2], encoding: .utf8).split(separator: "
 let limit = Double(a[4])!, began = Date()
 let names: [VNHumanBodyPoseObservation.JointName] = [.leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist,
                                                      .leftHip, .rightHip, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
+func size(_ p: [VNHumanBodyPoseObservation.JointName: VNRecognizedPoint]) -> Double {
+    let ys = p.values.filter { $0.confidence > 0.3 }.map(\.location.y)
+    return (ys.max() ?? 0) - (ys.min() ?? 0)
+}
 let track = try await asset.loadTracks(withMediaType: .video)[0]
 let request = VNDetectHumanBodyPoseRequest()
 var out = "", frames = 0
@@ -27,8 +31,9 @@ for t in times where Date().timeIntervalSince(began) < limit {
         autoreleasepool {
             do { try VNImageRequestHandler(cmSampleBuffer: buffer, orientation: .up, options: [:]).perform([request]) } catch { print("lỗi", error); exit(1) }
             frames += 1
-            for body in request.results ?? [] {
-                guard let p = try? body.recognizedPoints(.all) else { continue }
+            // Chỉ giữ hai người to nhất trong hình: người đứng gần máy.
+            let bodies = (request.results ?? []).compactMap { try? $0.recognizedPoints(.all) }.sorted { size($0) > size($1) }.prefix(2)
+            for p in bodies {
                 // mốc, thời điểm, rồi x y độ-chắc của 12 khớp (0...1, gốc trên trái)
                 out += String(format: "%.3f %.4f", t, now) + names.map { n in
                     p[n].map { String(format: " %.4f %.4f %.2f", $0.location.x, 1 - $0.location.y, $0.confidence) } ?? " 0 0 0"
