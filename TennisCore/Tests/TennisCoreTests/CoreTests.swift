@@ -142,6 +142,27 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(s.netClearance), a.clearance, accuracy: 0.4)
         XCTAssertEqual(try XCTUnwrap(s.landing).y, a.landing.y, accuracy: 1.0)
         XCTAssertNotNil(s.depthClass)
+        XCTAssertEqual(try XCTUnwrap(s.speed) / 3.6, Vec3(-1, 24, 6).length, accuracy: 2.5)
+    }
+
+    /// Bóng khuất một đoạn giữa đường bay: vẫn là một cú.
+    func testBrokenFlightIsOneShot() throws {
+        var rng = Rng(s: 5)
+        let p = fly(from: Vec3(1, 0, 1), v: Vec3(-1, 24, 6), start: 1, noise: 0.5, rng: &rng).points
+        let shots = ShotBuilder(camera: camera(), imageWidth: 1920).build(arcs: [Array(p.prefix(30)), Array(p.dropFirst(38))], hits: [1.02])
+        XCTAssertEqual(shots.count, 1)
+        XCTAssertEqual(try XCTUnwrap(shots.first?.speed) / 3.6, 24.8, accuracy: 3.5)
+    }
+
+    /// Không thấy bóng nảy: người ở gần vẫn có tốc độ, người ở xa thì không đưa ra vì sai số quá lớn.
+    func testSpeedWithoutBounce() throws {
+        var rng = Rng(s: 5)
+        let near = fly(from: Vec3(1, 0, 1), v: Vec3(-1, 24, 6), start: 1, noise: 0.5, rng: &rng).points
+        let far = fly(from: Vec3(1, 23, 1), v: Vec3(-1, -24, 6), start: 5, noise: 0.5, rng: &rng).points
+        let shots = ShotBuilder(camera: camera(), imageWidth: 1920).build(arcs: [Array(near.prefix(40)), Array(far.prefix(40))], hits: [1.02, 5.09])
+        XCTAssertEqual(shots.map(\.awayFromCamera), [true, false])
+        XCTAssertEqual(try XCTUnwrap(shots.first?.speed) / 3.6, 24.8, accuracy: 3.5)
+        XCTAssertNil(shots.last?.speed)
     }
 
     /// In sai số trong nhiều điều kiện để biết giới hạn thật của phương pháp.
@@ -293,7 +314,7 @@ final class CoreTests: XCTestCase {
             (0..<60).map { i in
                 let t = Double(i) / 30
                 let y = t > 1.15 ? (followHigh ? 90.0 : 180.0) : (low ? 230.0 : 160.0)
-                return pose(t, wrist: Point2(100 + max(0, min(1, (t - 0.9) / 0.2)) * 160, y), bentKnee: bent)
+                return pose(t, wrist: Point2(210 - max(0, min(1, (t - 0.9) / 0.2)) * 160, y), elbow: Point2(125, 130), bentKnee: bent)
             }
         }
         let a = SwingAnalyzer(rightHanded: true)
@@ -523,7 +544,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(RallySegmenter().segment(hits: hits, duration: 45).count, 1)
         let shots = [flight(10.05, 11.2, landing: Point2(0, 20)), flight(11.45, 12.6), flight(12.85, 13.9), flight(21, 21.15),
                      flight(30.1, 31.3), flight(31.6, 32.5)]
-        let r = RallyRefiner().refine(shots: shots, hits: hits, duration: 45)
+        let r = RallyRefiner().refine(shots: shots, cues: shots, hits: hits, duration: 45)
         XCTAssertEqual(r.count, 2, "đoạn bay 0,15 giây ở giây 21 không phải pha")
         guard r.count == 2 else { return }
         XCTAssertEqual(r[0].start, 8.85, accuracy: 0.01)
@@ -533,15 +554,56 @@ final class CoreTests: XCTestCase {
     }
 
     func testRefinedRalliesNeverOverlap() {
-        let r = RallyRefiner().refine(shots: [flight(5, 6), flight(6.1, 7), flight(10.1, 11), flight(11.2, 12)], hits: [], duration: 12.5)
+        let shots = [flight(5, 6), flight(6.1, 7), flight(10.1, 11), flight(11.2, 12)]
+        let r = RallyRefiner().refine(shots: shots, cues: shots, hits: [], duration: 12.5)
         XCTAssertEqual(r.count, 2)
         XCTAssertLessThanOrEqual(r[0].end, r[1].start)
         XCTAssertEqual(r.last?.end, 12.5)
     }
 
+    /// Cách đọc chặt không thấy gì nhưng vẫn có đường bay đáng ngờ: giữ lại, đánh dấu chưa chắc.
+    func testUncertainRalliesAreKeptAndMarked() {
+        var weak = flight(20, 20.6)
+        weak.trust = 0.5
+        let sure = [flight(5, 6), flight(6.1, 7)]
+        let r = RallyRefiner().refine(shots: sure + [weak], cues: sure, hits: [], duration: 40)
+        XCTAssertEqual(r.map { $0.isUnsure == true }, [false, true])
+        weak.trust = -0.4
+        XCTAssertEqual(RallyRefiner().refine(shots: sure + [weak], cues: sure, hits: [], duration: 40).count, 1)
+    }
+
+    func testStrokeKindFromHandPath() {
+        func swing(_ from: Double, _ to: Double, height: @escaping (Double) -> Double, toss: Double? = nil, mirrored: Bool = false) -> StrokeKind? {
+            let frames = (0..<60).map { i -> PoseFrame in
+                let t = Double(i) / 30, k = max(0, min(1, (t - 0.9) / 0.2))
+                var f = pose(t, wrist: Point2(100 + from + (to - from) * k, height(t)), bentKnee: true)
+                if let toss { f.joints[.leftWrist] = Point2(90, toss) }
+                guard mirrored else { return f }
+                let swap: [BodyJoint: BodyJoint] = [.rightWrist: .leftWrist, .rightElbow: .leftElbow, .leftWrist: .rightWrist]
+                f.joints = Dictionary(uniqueKeysWithValues: f.joints.map { (swap[$0] ?? $0, Point2(200 - $1.x, $1.y)) })
+                return f
+            }
+            return SwingAnalyzer(rightHanded: !mirrored).analyze(frames: frames, hits: [1.0]).first?.kind
+        }
+        let level: (Double) -> Double = { _ in 160 }
+        XCTAssertEqual(swing(120, -60, height: level), .forehand)
+        XCTAssertEqual(swing(-90, 70, height: level), .backhand)
+        XCTAssertEqual(swing(120, -60, height: level, mirrored: true), .forehand)
+        // Tay tung bóng giơ cao, vợt từ ngang vai lên quá đầu.
+        XCTAssertEqual(swing(-20, 20, height: { t in t < 0.85 ? 90 : -40 }, toss: 0), .serve)
+    }
+
+    func testContactsBelongToNearPlayer() {
+        func shot(_ t: Double, away: Bool) -> Shot { var s = flight(t, t + 0.8); s.awayFromCamera = away; s.speed = 80; s.trust = 0.5; return s }
+        let shots = [shot(1.05, away: true), shot(2.5, away: false), shot(4, away: true)]
+        let times = SwingAnalyzer.contacts(hits: [1, 2.4, 7], shots: shots)
+        XCTAssertEqual(times.count, 3)
+        for (a, b) in zip(times, [1, 3.97, 7]) { XCTAssertEqual(a, b, accuracy: 0.001) }
+    }
+
     func testPartsToWatch() {
         let hits = [2.0, 5, 40].map { Hit(time: $0, strength: 20) }
-        XCTAssertEqual(RallyRefiner.parts(around: hits, duration: 42), [0...9, 36...42])
+        XCTAssertEqual(RallyRefiner.parts(around: hits, duration: 42), [0...8, 37...42])
         let all = RallyRefiner.parts(around: [], duration: 300)
         XCTAssertEqual(all.count, 3)
         XCTAssertEqual(all.last?.upperBound, 300)

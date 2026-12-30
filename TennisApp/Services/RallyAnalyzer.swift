@@ -16,7 +16,7 @@ final class RallyAnalyzer {
     }
 
     /// Dò bóng trong một đoạn video, chưa cần biết pha bắt đầu và kết thúc ở đâu.
-    static func scan(_ session: Session, _ part: ClosedRange<Double>, progress: @escaping @Sendable (Double) -> Void) async throws -> [Shot] {
+    static func scan(_ session: Session, _ part: ClosedRange<Double>, hits: [Double], progress: @escaping @Sendable (Double) -> Void) async throws -> (shots: [Shot], cues: [Shot]) {
         let asset = AVURLAsset(url: session.videoURL)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw AppError.noVideo }
         let (fps, size, transform) = try await track.load(.nominalFrameRate, .naturalSize, .preferredTransform)
@@ -43,16 +43,17 @@ final class RallyAnalyzer {
             if count % 30 == 0 { progress(min(1, max(0, (time - part.lowerBound) / max(part.upperBound - part.lowerBound, 1)))) }
         }
         if reader.status == .failed { throw AppError.reader(reader.error?.localizedDescription ?? "") }
-        return analyzer.shots(tracker, tracked, orientation(transform))
+        return analyzer.shots(tracker, tracked, orientation(transform), hits: hits)
     }
 
-    private func shots(_ tracker: BallTracker?, _ size: CGSize, _ orientation: CGImagePropertyOrientation) -> [Shot] {
+    private func shots(_ tracker: BallTracker?, _ size: CGSize, _ orientation: CGImagePropertyOrientation, hits: [Double]) -> (shots: [Shot], cues: [Shot]) {
         var tracker = tracker
         let arcs = (tracker?.finish() ?? []).map { arc in arc.map { point -> TrackPoint in
             let p = Self.rotate(point.position, orientation, size)
             return TrackPoint(time: point.time, position: Point2(p.x * session.videoWidth, p.y * session.videoHeight))
         } }
-        return ShotBuilder(camera: camera, imageWidth: session.videoWidth).build(arcs: arcs)
+        let builder = ShotBuilder(camera: camera, imageWidth: session.videoWidth)
+        return (builder.build(arcs: arcs, hits: hits), builder.cues(arcs: arcs))
     }
 
     private static func pixelSettings(_ size: CGSize) -> [String: Any] {
@@ -73,15 +74,6 @@ final class RallyAnalyzer {
         let size = try await track.load(.naturalSize)
         let orientation = Self.orientation(transform)
 
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: rally.start, preferredTimescale: 600),
-                                       end: CMTime(seconds: rally.end, preferredTimescale: 600))
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: Self.pixelSettings(size))
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { throw AppError.reader("định dạng hình lạ") }
-        reader.add(output)
-        guard reader.startReading() else { throw AppError.reader(reader.error?.localizedDescription ?? "") }
-
         let bodyPose = VNDetectHumanBodyPoseRequest()
         // Ưu tiên chip Neural Engine: chạy được cả khi app ở nền và ít nóng máy hơn.
         if let devices = try? bodyPose.supportedComputeStageDevices[.main],
@@ -92,39 +84,63 @@ final class RallyAnalyzer {
 
         var tracker: BallTracker?
         var tracked = CGSize.zero
+        // Đã biết đường bóng thì chỉ xem tư thế ở những cú do người gần máy đánh: đỡ giải mã hình và nhận tư thế ở phần còn lại.
+        let expected = known.map { SwingAnalyzer.contacts(hits: rally.hits, shots: $0) } ?? rally.hits
         var poses: [[PoseFrame]] = []
         var lastPose = -1.0
-        while let buffer = output.copyNextSampleBuffer() {
-            if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
-            let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-            // Tư thế chỉ cần quanh lúc đánh, tối đa 30 hình/giây, để đỡ nóng máy.
-            let wantsPose = time - lastPose > 0.03 && (rally.hits.isEmpty || rally.hits.contains { time > $0 - 0.6 && time < $0 + 0.75 })
-            autoreleasepool {
-                let handler = VNImageRequestHandler(cmSampleBuffer: buffer, orientation: orientation, options: [:])
-                if known == nil, let pixels = CMSampleBufferGetImageBuffer(buffer) { followBall(pixels, time, &tracker, &tracked, fps: Double(fps), isUpright: orientation == .up) }
-                // Nhận tư thế hỏng (ví dụ trên máy ảo) thì vẫn giữ phần đường bóng.
-                if wantsPose { tried += 1 }
-                if wantsPose, (try? handler.perform([bodyPose])) != nil {
-                    worked += 1
-                    lastPose = time
-                    let nearHit = rally.hits.isEmpty || rally.hits.contains { abs($0 - time) < 0.1 }
-                    poses.append(people(bodyPose.results ?? [], time: time,
-                                        image: nearHit ? CMSampleBufferGetImageBuffer(buffer) : nil, orientation: orientation))
+        let wholeRally = known == nil || expected.isEmpty && rally.hits.isEmpty
+        for window in wholeRally ? [rally.start...rally.end] : Self.windows(expected, in: rally) {
+            let reader = try AVAssetReader(asset: asset)
+            reader.timeRange = CMTimeRange(start: CMTime(seconds: window.lowerBound, preferredTimescale: 600),
+                                           end: CMTime(seconds: window.upperBound, preferredTimescale: 600))
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: Self.pixelSettings(size))
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { throw AppError.reader("định dạng hình lạ") }
+            reader.add(output)
+            guard reader.startReading() else { throw AppError.reader(reader.error?.localizedDescription ?? "") }
+            while let buffer = output.copyNextSampleBuffer() {
+                if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
+                let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+                // Tư thế chỉ cần quanh lúc đánh, tối đa 30 hình/giây, để đỡ nóng máy.
+                let wantsPose = time - lastPose > 0.03 && (expected.isEmpty && rally.hits.isEmpty || expected.contains { time > $0 - 0.6 && time < $0 + 0.75 })
+                autoreleasepool {
+                    let handler = VNImageRequestHandler(cmSampleBuffer: buffer, orientation: orientation, options: [:])
+                    if known == nil, let pixels = CMSampleBufferGetImageBuffer(buffer) { followBall(pixels, time, &tracker, &tracked, fps: Double(fps), isUpright: orientation == .up) }
+                    // Nhận tư thế hỏng (ví dụ trên máy ảo) thì vẫn giữ phần đường bóng.
+                    if wantsPose { tried += 1 }
+                    if wantsPose, (try? handler.perform([bodyPose])) != nil {
+                        worked += 1
+                        lastPose = time
+                        let nearHit = expected.isEmpty || expected.contains { abs($0 - time) < 0.1 }
+                        poses.append(people(bodyPose.results ?? [], time: time,
+                                            image: nearHit ? CMSampleBufferGetImageBuffer(buffer) : nil, orientation: orientation))
+                    }
                 }
+                progress(min(1, max(0, (time - rally.start) / max(rally.duration, 0.1))))
             }
-            progress(min(1, max(0, (time - rally.start) / max(rally.duration, 0.1))))
+            if reader.status == .failed { throw AppError.reader(reader.error?.localizedDescription ?? "") }
         }
-        if reader.status == .failed { throw AppError.reader(reader.error?.localizedDescription ?? "") }
 
         posesFailed = tried > 0 && worked == 0
 
-        let shots = known ?? shots(tracker, tracked, orientation)
+        let shots = known ?? shots(tracker, tracked, orientation, hits: rally.hits).shots
         let tracks = PlayerFinder.tracks(poses), analyzer = SwingAnalyzer(rightHanded: session.rightHanded)
         // Không có tiếng bóng thì đoán lúc chạm bóng từ nhịp vung tay.
-        let hits = rally.hits.isEmpty ? tracks.flatMap { analyzer.swingTimes(frames: $0) }.sorted() : rally.hits
+        let contacts = SwingAnalyzer.contacts(hits: rally.hits, shots: shots)
+        let hits = contacts.isEmpty && rally.hits.isEmpty ? tracks.flatMap { analyzer.swingTimes(frames: $0) }.sorted() : contacts
         let swings = PlayerFinder.swings(tracks: tracks, hits: hits, analyzer: analyzer,
                                          camera: camera, players: &players)
         return RallyAnalysis(shots: shots, swings: swings)
+    }
+
+    private static func windows(_ contacts: [Double], in rally: Rally) -> [ClosedRange<Double>] {
+        var result: [ClosedRange<Double>] = []
+        for t in contacts.sorted() {
+            let start = max(rally.start, t - 0.6), end = min(rally.end, t + 0.75)
+            guard end > start else { continue }
+            if let last = result.last, start < last.upperBound + 0.3 { result[result.count - 1] = last.lowerBound...max(last.upperBound, end) } else { result.append(start...end) }
+        }
+        return result
     }
 
     private func followBall(_ pixels: CVPixelBuffer, _ time: Double, _ tracker: inout BallTracker?, _ size: inout CGSize, fps: Double, isUpright: Bool) {

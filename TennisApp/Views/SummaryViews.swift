@@ -59,6 +59,9 @@ struct SessionSummary: View {
         }
         return ScrollView {
             ShareableCard(card: SummaryCard(title: session.title, subtitle: "Tổng kết buổi tập", rows: rows)).padding()
+            if let seconds = session.workSeconds, session.needsWork != true {
+                Text(tr("Máy xử lý buổi này mất \(seconds.clock).", "Processing took \(seconds.clock).")).font(.footnote).foregroundStyle(.secondary)
+            }
             if session.analyzedCount == 0 {
                 Text("Số quả giao có sau khi bấm Phân tích.").font(.footnote).foregroundStyle(.secondary)
             }

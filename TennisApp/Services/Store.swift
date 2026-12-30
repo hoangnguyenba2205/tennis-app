@@ -16,6 +16,8 @@ struct SightProgress: Codable, Hashable {
     var parts: [ClosedRange<Double>]
     var done = 0
     var shots: [Shot] = []
+    /// Các cú đọc theo cách chặt, chỉ dùng để cắt pha.
+    var cues: [Shot]?
 }
 
 struct Session: Identifiable, Codable, Hashable {
@@ -50,9 +52,14 @@ struct Session: Identifiable, Codable, Hashable {
 
     var videoURL: URL { Store.videoFolder.appendingPathComponent(videoFile) }
     var hasVideo: Bool { FileManager.default.fileExists(atPath: videoURL.path) }
-    var shots: [Shot] { rallies.flatMap { analysis[$0.id]?.shots ?? [] } }
-    var swings: [Swing] { rallies.flatMap { analysis[$0.id]?.swings ?? [] } }
-    var stats: SessionStats { SessionStats(rallies: rallies, swings: swings, shots: shots) }
+    var shots: [Shot] { sure.flatMap { analysis[$0.id]?.shots ?? [] } }
+    /// Số giây máy đã chạy để xử lý buổi này.
+    var workSeconds: Double?
+    /// Các pha máy chưa chắc không tính vào số liệu cho tới khi người dùng giữ lại.
+    var unsure: [Rally] { rallies.filter { $0.isUnsure == true } }
+    var sure: [Rally] { rallies.filter { $0.isUnsure != true } }
+    var swings: [Swing] { sure.flatMap { analysis[$0.id]?.swings ?? [] } }
+    var stats: SessionStats { SessionStats(rallies: sure, swings: swings, shots: shots) }
     var analyzedCount: Int { rallies.filter { analysis[$0.id] != nil }.count }
 }
 

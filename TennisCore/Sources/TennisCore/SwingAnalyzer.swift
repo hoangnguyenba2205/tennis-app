@@ -138,8 +138,9 @@ extension Swing {
     }
 }
 
-/// Phân tích tư thế người đứng gần máy quay theo luật cố định.
-/// Các ngưỡng là giả định ban đầu, cần chỉnh theo video thật và ý kiến HLV.
+/// Phân tích tư thế người đứng gần máy quay.
+/// Loại cú: chỉnh trên 3 buổi thật có nhãn (150 cú), thử lại trên 2 buổi khác đúng 85 trên 87 cú.
+/// Ngưỡng báo lỗi tư thế vẫn là giả định ban đầu, chưa có HLV xác nhận.
 public struct SwingAnalyzer: Sendable {
     public var rightHanded: Bool
     public var maxKneeAngle = 162.0
@@ -187,7 +188,10 @@ public struct SwingAnalyzer: Sendable {
                   let body = torso(contact), let hand = contact.joints[wrist] else { continue }
 
             let height = (body.hipY - hand.y) / body.length
-            let overhead = height > 1.35
+            let motion = motion(frames, around: hit)
+            // Nhiễu làm cổ tay nhảy chỗ cũng cho tốc độ lớn, nhưng tay không thật sự đi được quãng nào.
+            guard motion.reach > 0.9 || motion.top > 1.5 else { continue }
+            let overhead = motion.isOverhead
             let knees = frames.filter { $0.time >= hit - 0.5 && $0.time <= hit }.compactMap(kneeAngle)
             var arm: Double?
             if let s = contact.joints[shoulder], let e = contact.joints[elbow] { arm = angle(s, e, hand) }
@@ -196,9 +200,11 @@ public struct SwingAnalyzer: Sendable {
             if overhead {
                 if let arm, arm < minServeElbowAngle { issues.append(.serveNotExtended) }
             } else {
-                if height < -0.15 { issues.append(.lowContact) }
-                if height > 1.05 { issues.append(.highContact) }
-                if let arm, arm < minElbowAngle { issues.append(.crampedElbow) }
+                // Quanh lúc chạm bóng tay đi lên rất nhanh (nửa thân người trong 0,1 giây), nên chỉ báo khi cả quãng ngay đó đều thấp hoặc đều cao.
+                if motion.highest < -0.15 { issues.append(.lowContact) }
+                if motion.lowest > 1.05 { issues.append(.highContact) }
+                // Trái tay hai tay vốn gập khuỷu, không phải lỗi.
+                if motion.isForehand, let arm, arm < minElbowAngle { issues.append(.crampedElbow) }
                 let after = frames.filter { $0.time > hit + 0.1 && $0.time <= hit + 0.7 }
                 let heights = after.compactMap { f -> Double? in
                     guard let b = torso(f), let w = f.joints[wrist] else { return nil }
@@ -207,19 +213,18 @@ public struct SwingAnalyzer: Sendable {
                 if heights.count >= 3, let top = heights.max(), top < 0.75 { issues.append(.shortFollowThrough) }
             }
             if knees.count >= 3, let k = knees.min(), k > maxKneeAngle { issues.append(.straightKnees) }
-            // Máy quay ở phía sau nên bên phải ảnh cũng là bên phải người chơi.
-            let onRight = hand.x > body.centreX
             let kind: StrokeKind
             var detail: StrokeDetail?
+            let spot = feet(contact).flatMap { camera?.ground($0) }
             if overhead {
-                kind = hit == hits.first ? .serve : .special
+                // Giao bóng đứng sau vạch cuối sân; vào trong sân mà đánh trên đầu là smash.
+                kind = spot.map { $0.y < 2.5 } ?? (hit == hits.first) ? .serve : .special
                 if kind == .special { detail = .smash }
-            } else if let camera, let feet = feet(contact), let spot = camera.ground(feet),
-                      spot.y < Court.netY, spot.y > Court.netY - 5 {
+            } else if let spot, spot.y < Court.netY, spot.y > Court.netY - 5 {
                 kind = .volley
-                detail = onRight == rightHanded ? .forehandVolley : .backhandVolley
+                detail = motion.isForehand ? .forehandVolley : .backhandVolley
             } else {
-                kind = onRight == rightHanded ? .forehand : .backhand
+                kind = motion.isForehand ? .forehand : .backhand
             }
             // Vô lê vốn vung ngắn, không tính là lỗi.
             if kind == .volley { issues.removeAll { $0 == .shortFollowThrough || $0 == .highContact } }
@@ -227,6 +232,55 @@ public struct SwingAnalyzer: Sendable {
                                 contactHeight: height, issues: issues))
         }
         return swings
+    }
+
+    /// Đường đi của tay cầm vợt quanh lúc chạm bóng, tính bằng chiều dài thân người, gốc ở hông, chiều dương là phía tay thuận.
+    private struct Motion {
+        var isOverhead: Bool, isForehand: Bool
+        /// Quãng tay đi ngang và chỗ cao nhất quanh lúc chạm bóng.
+        var reach: Double, top: Double
+        /// Chỗ thấp nhất và cao nhất của tay ngay lúc chạm bóng (0,08 giây trước tới 0,04 giây sau).
+        var lowest: Double, highest: Double
+    }
+
+    /// Thuận tay thì tay đi từ phía tay thuận sang phía kia, trái tay thì ngược lại; giao bóng thì tay tung bóng giơ cao
+    /// và vợt đã ở trên cao từ trước. Xem cả đường đi nên lệch vài khung lúc chạm bóng vẫn đúng.
+    private func motion(_ frames: [PoseFrame], around hit: Double) -> Motion {
+        let wrist: BodyJoint = rightHanded ? .rightWrist : .leftWrist, tossing: BodyJoint = rightHanded ? .leftWrist : .rightWrist
+        var path: [(t: Double, side: Double, height: Double)] = [], toss = -Double.infinity
+        for f in frames where f.time > hit - 0.65 && f.time < hit + 0.4 {
+            guard let body = torso(f) else { continue }
+            if let w = f.joints[wrist] {
+                path.append((f.time - hit, (w.x - body.centreX) / body.length * (rightHanded ? 1 : -1), (body.hipY - w.y) / body.length))
+            }
+            if f.time < hit - 0.12, let w = f.joints[tossing] { toss = max(toss, (body.hipY - w.y) / body.length) }
+        }
+        func median(_ span: ClosedRange<Double>, _ value: ((t: Double, side: Double, height: Double)) -> Double) -> Double? {
+            let v = path.filter { span.contains($0.t) }.map(value).sorted()
+            return v.isEmpty ? nil : (v[(v.count - 1) / 2] + v[v.count / 2]) / 2
+        }
+        let before = median(-0.45...(-0.15)) { $0.side }, during = median(-0.1...0.05) { $0.side } ?? 0
+        let after = median(0.08...0.35) { $0.side }, raised = median(-0.45...(-0.15)) { $0.height } ?? 0.4
+        let top = path.filter { $0.t >= -0.12 && $0.t <= 0.06 }.map(\.height).max() ?? 1
+        let sides = path.filter { abs($0.t) < 0.35 }.map(\.side)
+        let around = path.filter { $0.t >= -0.08 && $0.t <= 0.04 }.map(\.height)
+        let serve: Double = 1.72 * raised + 2.2 * top - 0.72 * abs(before ?? 0.3)
+        let throwing: Double = 2.59 * (toss.isFinite ? toss : 1) - 0.38 * ((before ?? 0.3) - (after ?? 0)) - 9.37
+        let forehand: Double = 2.68 * (before ?? 0) + 1.04 * during - 1.68 * (after ?? during) + 0.56
+        return Motion(isOverhead: serve + throwing > 0, isForehand: forehand > 0, reach: (sides.max() ?? 0) - (sides.min() ?? 0), top: top,
+                      lowest: around.min() ?? 0.5, highest: around.max() ?? 0.5)
+    }
+
+    /// Lúc có người ở gần chạm bóng: bỏ các tiếng mà ngay sau đó bóng bay về phía máy quay (cú của đối thủ),
+    /// thêm các cú thấy bóng bay đi mà không nghe được tiếng.
+    public static func contacts(hits: [Double], shots: [Shot]) -> [Double] {
+        let known = shots.filter { $0.awayFromCamera != nil && ($0.trust ?? 1) > 0 }
+        var times = hits.filter { hit in
+            let next = known.filter { $0.start > hit - 0.2 && $0.start < hit + 0.4 }.min { $0.start < $1.start }
+            return next?.awayFromCamera != false
+        }
+        for s in known where s.awayFromCamera == true && s.speed != nil && !times.contains(where: { abs($0 - s.start) < 0.45 }) { times.append(s.start - 0.03) }
+        return times.sorted()
     }
 
     private func torso(_ f: PoseFrame) -> (hipY: Double, length: Double, centreX: Double)? {

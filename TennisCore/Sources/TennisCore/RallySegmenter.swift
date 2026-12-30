@@ -6,6 +6,8 @@ public struct Rally: Identifiable, Codable, Hashable, Sendable {
     public var end: Double
     public var hits: [Double]
     public var isFavorite: Bool
+    /// Máy không chắc đây là pha bóng: giữ lại để người dùng quyết định, thay vì lặng lẽ bỏ mất.
+    public var isUnsure: Bool?
 
     public init(id: UUID = UUID(), start: Double, end: Double, hits: [Double] = [], isFavorite: Bool = false) {
         self.id = id
@@ -101,7 +103,7 @@ public struct RallySegmenter: Sendable {
 
 /// Xem lại các pha cắt theo tiếng bằng đường bóng trên sân mình.
 /// Tiếng sân bên cạnh hoặc tiếng nói làm nhiều pha dính vào nhau; bóng trên sân mình thì ngắt đúng lúc hết pha.
-/// Các mức dưới đây chỉnh trên hai buổi quay thật (12 và 15 phút), điểm mốc là nhãn từng cú có sẵn trong video.
+/// Các mức dưới đây chỉnh trên 6 buổi quay thật (khoảng 90 phút, 210 pha), điểm mốc là nhãn từng cú có sẵn trong video.
 public struct RallyRefiner: Sendable {
     /// Không thấy bóng bay lâu hơn mức này là hết pha.
     public var maxGap = 3.0
@@ -113,7 +115,7 @@ public struct RallyRefiner: Sendable {
 
     /// Các đoạn video đáng xem: quanh mọi tiếng va, kể cả tiếng lẻ. Không có tiếng nào thì xem hết.
     /// Chia nhỏ để đang làm mà tắt app thì chỉ mất đoạn dở.
-    public static func parts(around hits: [Hit], duration: Double, pad: Double = 4, longest: Double = 120) -> [ClosedRange<Double>] {
+    public static func parts(around hits: [Hit], duration: Double, pad: Double = 3, longest: Double = 120) -> [ClosedRange<Double>] {
         var spans: [ClosedRange<Double>] = hits.isEmpty ? [0...max(0, duration)] : []
         for t in hits.map(\.time).sorted() where t < duration {
             let span = max(0, t - pad)...min(duration, t + pad)
@@ -127,31 +129,47 @@ public struct RallyRefiner: Sendable {
         }
     }
 
-    public func refine(shots: [Shot], hits: [Hit], duration: Double) -> [Rally] {
-        var groups: [(start: Double, end: Double, weight: Double)] = []
-        for s in shots.sorted(by: { $0.start < $1.start }) {
+    /// `cues`: các cú đọc theo cách chặt (`ShotBuilder.cues`), quyết định pha chắc chắn. `shots`: mọi đường bay đọc được,
+    /// để vớt những pha mà cách chặt bỏ sót; các pha vớt được đánh dấu chưa chắc.
+    public func refine(shots: [Shot], cues: [Shot], hits: [Hit], duration: Double) -> [Rally] {
+        func base(_ s: Shot) -> Double {
             let heard = hits.contains { h in
-                h.strength > 17 && ((-0.27..<0.45).contains(s.start - h.time) || abs(h.time - s.end) < 0.25)
+                h.strength > 17 && ((-0.35..<0.45).contains(s.start - h.time) || abs(h.time - s.end) < 0.2)
             }
-            // Đoạn ngắn không có tiếng vợt, không thấy nảy: thường là bóng nhặt, tay hoặc chim.
-            let weight = (s.end - s.start >= 0.3 ? 1 : 0.4) + (s.landing != nil ? 1 : 0) + (heard ? 0.7 : 0)
-            guard weight >= 0.9 else { continue }
-            if let last = groups.last, s.start - last.end <= maxGap {
-                groups[groups.count - 1].end = max(last.end, s.end)
-                groups[groups.count - 1].weight += weight
-            } else { groups.append((s.start, s.end, weight)) }
+            return (s.end - s.start >= 0.3 ? 1 : 0.4) + (heard ? 0.7 : 0)
         }
+        // Đoạn ngắn không có tiếng vợt thường là bóng nhặt, tay hoặc chim.
+        let sure = join(cues.map { ($0.start, $0.end, base($0) + (($0.speed ?? 0) >= 50 ? 0.5 : 0)) }, least: 0.9)
+        let maybe = join(shots.map { ($0.start, $0.end, base($0) + ($0.trust ?? 0)) }, least: 0.7)
+        var rallies = clip(sure, duration)
+        let extra = clip(maybe, duration).filter { m in rallies.allSatisfy { m.end <= $0.start || m.start >= $0.end } }
+        rallies = (rallies + extra.map { var r = $0; r.isUnsure = true; return r }).sorted { $0.start < $1.start }
+        for i in rallies.indices { rallies[i].hits = ownHits(in: rallies[i], shots: shots, hits: hits) }
+        return rallies
+    }
+
+    private func join(_ flights: [(start: Double, end: Double, weight: Double)], least: Double) -> [ClosedRange<Double>] {
+        var groups: [(start: Double, end: Double, weight: Double)] = []
+        for f in flights.sorted(by: { $0.start < $1.start }) where f.weight >= least {
+            if let last = groups.last, f.start - last.end <= maxGap {
+                groups[groups.count - 1].end = max(last.end, f.end)
+                groups[groups.count - 1].weight += f.weight
+            } else { groups.append(f) }
+        }
+        return groups.filter { $0.weight >= minWeight }.map { $0.start...$0.end }
+    }
+
+    private func clip(_ groups: [ClosedRange<Double>], _ duration: Double) -> [Rally] {
         var rallies: [Rally] = []
-        for g in groups where g.weight >= minWeight {
-            var start = max(0, g.start - preRoll)
+        for g in groups {
+            var start = max(0, g.lowerBound - preRoll)
             if let last = rallies.last, start < last.end {
                 let middle = (last.end + start) / 2
                 rallies[rallies.count - 1].end = middle
                 start = middle
             }
-            rallies.append(Rally(start: start, end: min(duration, g.end + postRoll)))
+            rallies.append(Rally(start: start, end: min(duration, g.upperBound + postRoll)))
         }
-        for i in rallies.indices { rallies[i].hits = ownHits(in: rallies[i], shots: shots, hits: hits) }
         return rallies
     }
 

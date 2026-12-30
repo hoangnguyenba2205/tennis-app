@@ -139,7 +139,7 @@ struct SessionsView: View {
     private func row(_ s: Session) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(s.title).font(.headline)
-            Text(s.detectionDone ? "\(s.rallies.count) pha, dài \(s.duration.clock)" : "Chưa cắt pha, dài \(s.duration.clock)")
+            Text(s.detectionDone ? "\(s.sure.count) pha, dài \(s.duration.clock)" : "Chưa cắt pha, dài \(s.duration.clock)")
                 .font(.subheadline).foregroundStyle(.secondary)
             if let now = work.status, now.session == s.id {
                 ProgressView(value: now.fraction) { Text("\(now.title). \(now.remainingText)").font(.caption) }

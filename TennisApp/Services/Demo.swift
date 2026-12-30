@@ -29,7 +29,7 @@ enum Demo {
             }
             s = store.session(s.id) ?? s
             say("XU LY \(Date().timeIntervalSince(began)) giay, loi \(work.errors)")
-            for r in s.rallies { say("PHA \(r.start) \(r.end) tieng \(r.hits)") }
+            for r in s.rallies { say("PHA \(r.start) \(r.end) tieng \(r.hits) \(r.isUnsure == true ? "chua chac" : "")") }
             if let c = s.calibration { say("SAN \(String(describing: s.framing)) lech \(zip(c.imagePoints, truth).map { $0.distance(to: $1) }.max() ?? -1) px") } else { say("KHONG THAY SAN") }
             for a in s.rallies.compactMap({ s.analysis[$0.id] }) {
                 say("PHAN TICH \(a.shots.count) cu, \(a.swings.count) lan vung")

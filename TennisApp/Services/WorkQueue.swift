@@ -62,7 +62,7 @@ final class WorkQueue {
         if restart, isWorking(on: id) { task?.cancel(); task = nil; status = nil }
         errors[id] = nil
         store.update(id) {
-            if restart { $0.detectionDone = false; $0.sight = nil; $0.rallies = []; $0.analysis = [:]; $0.players = [] }
+            if restart { $0.detectionDone = false; $0.workSeconds = nil; $0.sight = nil; $0.rallies = []; $0.analysis = [:]; $0.players = [] }
             $0.needsWork = true
         }
         askToNotify()
@@ -91,6 +91,8 @@ final class WorkQueue {
         status = Status(session: next.id, step: .rallies)
         task = Task { [weak self] in
             var message: String?
+            let began = Date()
+            defer { self?.store.update(next.id) { $0.workSeconds = ($0.workSeconds ?? 0) + Date().timeIntervalSince(began) } }
             do { try await self?.process(next.id) } catch is CancellationError { return } catch { message = error.localizedDescription }
             guard !Task.isCancelled, let self else { return }
             store.update(next.id) { $0.needsWork = nil }
@@ -128,7 +130,7 @@ final class WorkQueue {
         let base = 0.5
         enter(.analysis, at: base)
         let all = max(0.1, (store.session(id)?.rallies ?? []).map(\.duration).reduce(0, +))
-        while let now = store.session(id), let rally = now.rallies.first(where: { now.analysis[$0.id] == nil }) {
+        while let now = store.session(id), let rally = (now.sure + now.unsure).first(where: { now.analysis[$0.id] == nil }) {
             let done = now.rallies.filter { now.analysis[$0.id] != nil }.map(\.duration).reduce(0, +)
             let (result, players) = try await retrying { report in
                 var players = now.players
@@ -158,15 +160,15 @@ final class WorkQueue {
             let looks = [0.2, 0.5, 0.8].map { part.lowerBound + $0 * length(part) }
             let found = try await retrying { report in
                 let here = await VideoImport.following(now, at: looks)
-                return try await RallyAnalyzer.scan(here, part, progress: report)
+                return try await RallyAnalyzer.scan(here, part, hits: sight.hits.map(\.time), progress: report)
             } progress: { [weak self] v in self?.report(0.12 + 0.38 * (before + v * length(part)) / all) }
-            store.update(id) { $0.sight?.shots += found; $0.sight?.done += 1 }
+            store.update(id) { $0.sight?.shots += found.shots; $0.sight?.cues = ($0.sight?.cues ?? []) + found.cues; $0.sight?.done += 1 }
         }
         store.update(id) { s in
             guard let sight = s.sight else { return }
-            var found = RallyRefiner(keepSingleHits: s.keepSingleHits).refine(shots: sight.shots, hits: sight.hits, duration: s.duration)
+            var found = RallyRefiner(keepSingleHits: s.keepSingleHits).refine(shots: sight.shots, cues: sight.cues ?? sight.shots, hits: sight.hits, duration: s.duration)
             // Hình gần như không thấy bóng (máy quá xa, quá tối): tin tiếng hơn.
-            if found.count * 4 < sight.byEar.count { found = sight.byEar }
+            if found.filter({ $0.isUnsure != true }).count * 4 < sight.byEar.count { found = sight.byEar }
             s.rallies = found
             s.analysis = [:]
             s.players = []
@@ -296,7 +298,7 @@ final class WorkQueue {
         guard !isForeground, let s = store.session(id) else { return }
         let content = UNMutableNotificationContent()
         content.title = error == nil ? tr("Đã xử lý xong", "Processing finished") : tr("Chưa xử lý xong", "Processing stopped")
-        content.body = error ?? tr("\(s.title): \(s.rallies.count) pha bóng.", "\(s.title): \(s.rallies.count) rallies.")
+        content.body = error ?? tr("\(s.title): \(s.sure.count) pha bóng.", "\(s.title): \(s.sure.count) rallies.")
         content.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
     }

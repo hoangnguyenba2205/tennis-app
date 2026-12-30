@@ -10,6 +10,7 @@ import TennisCore
 // Tìm sân trong từng khung hình xám nối tiếp nhau (hai số cuối: khoảng tiêu cự / chiều rộng, có thể bỏ):
 //   ffmpeg -i tran.mp4 -vf fps=1/60,extractplanes=y -f rawvideo - | swift run -c release rallycut court 1920 1080
 let args = CommandLine.arguments
+func env(_ name: String) -> String? { ProcessInfo.processInfo.environment[name] }
 if args.count >= 4, args[1] == "court", let w = Int(args[2]), let h = Int(args[3]) {
     var n = 0
     while true {
@@ -32,21 +33,46 @@ if args.count >= 4, args[1] == "court", let w = Int(args[2]), let h = Int(args[3
     }
     exit(0)
 }
+// Loại cú từ tư thế do Tools/poses.swift ghi ra: rallycut pose tu-the.txt 1920 1080 + 8 số của sân
+if args.count >= 13, args[1] == "pose", let w = Double(args[3]), let h = Double(args[4]), let text = try? String(contentsOfFile: args[2], encoding: .utf8) {
+    let xy = args.dropFirst(5).compactMap(Double.init)
+    let camera = CourtCalibration(preset: .serviceToBaseline, imagePoints: stride(from: 0, to: 8, by: 2).map { Point2(xy[$0], xy[$0 + 1]) },
+                                  imageWidth: w, imageHeight: h).camera
+    let names: [BodyJoint] = [.leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist, .leftHip, .rightHip, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
+    var marks: [Double: [Double: [PoseFrame]]] = [:]
+    for line in text.split(separator: "\n") {
+        let v = line.split(separator: " ").compactMap { Double($0) }
+        guard v.count == 38 else { continue }
+        var joints: [BodyJoint: Point2] = [:]
+        for (k, n) in names.enumerated() where v[4 + k * 3] > 0.3 { joints[n] = Point2(v[2 + k * 3] * w, v[3 + k * 3] * h) }
+        guard joints.count >= 6, let foot = joints[.leftAnkle] ?? joints[.rightAnkle], let spot = camera?.ground(foot),
+              spot.y < Court.netY, spot.y > -7, abs(spot.x) < 9 else { continue }
+        marks[v[0], default: [:]][v[1], default: []].append(PoseFrame(time: v[1], joints: joints))
+    }
+    for (hit, frames) in marks.sorted(by: { $0.key < $1.key }) {
+        var players: [Player] = []
+        let tracks = PlayerFinder.tracks(frames.sorted { $0.key < $1.key }.map(\.value))
+        let s = PlayerFinder.swings(tracks: tracks, hits: [hit], analyzer: SwingAnalyzer(rightHanded: env("LEFT") == nil), camera: camera, players: &players).first
+        print(hit, s.map { "\($0.kind.rawValue) \($0.detail?.rawValue ?? "-") \(String(format: "%.1f %.2f", $0.wristSpeed, $0.contactHeight)) \($0.issues.map(\.rawValue).joined(separator: ","))" } ?? "khong", tracks.count)
+    }
+    exit(0)
+}
 if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]), let fps = Double(args[4]) {
     var settings = BallTracker.Settings()
     settings.gap = max(1, Int((fps * 0.05).rounded()))   // như trong app
     let xy = args.dropFirst(5).compactMap(Double.init)
     if xy.count == 8 { settings.groundFrom = min(xy[5], xy[7]) }
     settings.frameRate = fps
+    if let c = env("CONTRAST").flatMap(UInt8.init) { settings.contrast = c }
     let camera = xy.count == 8 ? CourtCalibration(preset: .serviceToBaseline, imagePoints: stride(from: 0, to: 8, by: 2).map { Point2(xy[$0], xy[$0 + 1]) },
                                                   imageWidth: Double(w), imageHeight: Double(h)).camera : nil
     settings.camera = camera
     var tracker = BallTracker(width: w, height: h, settings: settings)
     var n = 0, spent = 0.0
     // CANDS=tep: ghi vật chuyển động từng khung. REPLAY=tep: đọc lại tệp đó thay cho video, nhanh hơn nhiều khi chỉnh phần nối đường.
-    let env = ProcessInfo.processInfo.environment
+    let vars = ProcessInfo.processInfo.environment
     var saved: [Float] = []
-    if let path = env["REPLAY"], let data = FileManager.default.contents(atPath: path) {
+    if let path = vars["REPLAY"], let data = FileManager.default.contents(atPath: path) {
         let v = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
         var i = 0
         while i < v.count {
@@ -66,31 +92,70 @@ if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]
         data.withUnsafeBytes { tracker.add(luma: $0.bindMemory(to: UInt8.self).baseAddress!, stride: w, time: Double(n) / fps) }
         spent += Date().timeIntervalSince(t)
         n += 1
-        if env["CANDS"] != nil {
+        if vars["CANDS"] != nil {
             saved.append(Float(tracker.latest?.count ?? -1))
             for c in tracker.latest ?? [] { saved += [Float(c.position.x), Float(c.position.y), Float(c.weight), c.isolated ? 1 : 0] }
         }
     } }
-    if let path = env["CANDS"] { FileManager.default.createFile(atPath: path, contents: saved.withUnsafeBytes { Data($0) }) }
+    if let path = vars["CANDS"] { FileManager.default.createFile(atPath: path, contents: saved.withUnsafeBytes { Data($0) }) }
     let arcs = tracker.finish()
     print(String(format: "%d khung, %.1f ms mỗi khung, %d đoạn bay", n, spent / Double(max(n, 1)) * 1000, arcs.count))
     for a in arcs { print(String(format: "  đoạn %.2f-%.2f  %d điểm  (%.0f,%.0f)->(%.0f,%.0f)", a[0].time, a.last!.time, a.count, a[0].position.x, a[0].position.y, a.last!.position.x, a.last!.position.y))
-        if camera == nil, ProcessInfo.processInfo.environment["POINTS"] != nil { print("   ·", a.map { String(format: "%.3f %.1f %.1f", $0.time, $0.position.x, $0.position.y) }.joined(separator: ";")) } }
-    let shots = ShotBuilder(camera: camera, imageWidth: Double(w)).build(arcs: arcs)
+        if env("ARCS") != nil || camera == nil && env("POINTS") != nil { print("   ·", a.map { String(format: "%.3f %.1f %.1f", $0.time, $0.position.x, $0.position.y) }.joined(separator: ";")) } }
+    var ear = AudioHitDetector(sampleRate: 16000)
+    if let path = env("AUDIO"), let data = FileManager.default.contents(atPath: path) {
+        ear.append(data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+    }
+    let hits = ear.finish()
+    var builder = ShotBuilder(camera: camera, imageWidth: Double(w))
+    // TUNE="noise=1 spreadY=2": thử mức khác khi chỉnh trên video có nhãn.
+    for item in (env("TUNE") ?? "").split(separator: " ") {
+        let p = item.split(separator: "="), v = Double(p[1])!
+        switch p[0] {
+        case "noise": builder.tuning.noise = v
+        case "nearY": builder.tuning.nearY = v
+        case "farY": builder.tuning.farY = v
+        case "spreadY": builder.tuning.spreadY = v
+        case "contactZ": builder.tuning.contactZ = v
+        case "spreadZ": builder.tuning.spreadZ = v
+        case "spin": builder.tuning.spin = v
+        case "spreadSpin": builder.tuning.spreadSpin = v
+        case "servePenalty": builder.tuning.servePenalty = v
+        case "bouncePenalty": builder.tuning.bouncePenalty = v
+        case "junctionPenalty": builder.tuning.junctionPenalty = v
+        case "latePenalty": builder.tuning.latePenalty = v
+        case "reboundPenalty": builder.tuning.reboundPenalty = v
+        case "serveSpin": builder.tuning.serveSpin = v
+        case "spreadServeSpin": builder.tuning.spreadServeSpin = v
+        case "side": builder.tuning.side = v
+        case "serveZ": builder.tuning.serveZ = v
+        case "speed": builder.tuning.speed = v
+        case "spreadSpeed": builder.tuning.spreadSpeed = v
+        case "serveSpeed": builder.tuning.serveSpeed = v
+        case "spreadServeSpeed": builder.tuning.spreadServeSpeed = v
+        case "farLate": builder.tuning.farLate = v
+        case "leastForward": builder.tuning.leastForward = v
+        case "leastSeen": builder.tuning.leastSeen = v
+        case "leastHeard": builder.tuning.leastHeard = v
+        case "trace": builder.tuning.trace = v > 0
+        case "worst": builder.tuning.worst = v
+        default: fatalError("không có mức \(p[0])")
+        }
+    }
+    let began = Date()
+    let shots = builder.build(arcs: arcs, hits: hits.map(\.time))
+    if env("TUNE") != nil { print(String(format: "ghép cú %.1f giây", Date().timeIntervalSince(began))) }
     // AUDIO=tieng.f32 (16 kHz, f32le): cắt pha bằng cả tiếng lẫn hình, như app.
     do {
-        var ear = AudioHitDetector(sampleRate: 16000)
-        if let path = ProcessInfo.processInfo.environment["AUDIO"], let data = FileManager.default.contents(atPath: path) {
-            ear.append(data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
-        }
-        let hits = ear.finish(), parts = RallyRefiner.parts(around: hits, duration: Double(n) / fps)
+        let parts = RallyRefiner.parts(around: hits, duration: Double(n) / fps)
         let seen = shots.filter { s in parts.contains { $0.contains(s.start) } }   // app chỉ xem hình ở các đoạn này
-        for r in RallyRefiner().refine(shots: seen, hits: hits, duration: Double(n) / fps) {
-            print(String(format: "  pha %.2f-%.2f", r.start, r.end), "tiếng:", r.hits.map { String(format: "%.2f", $0) }.joined(separator: " "))
+        let cues = builder.cues(arcs: arcs).filter { s in parts.contains { $0.contains(s.start) } }
+        for r in RallyRefiner().refine(shots: seen, cues: cues, hits: hits, duration: Double(n) / fps) {
+            print(String(format: "  pha %.2f-%.2f", r.start, r.end), "tiếng:", r.hits.map { String(format: "%.2f", $0) }.joined(separator: " "), r.isUnsure == true ? "CHƯACHẮC" : "")
         }
     }
     for s in shots {
-        print("  cú \(s.start)-\(s.end) xa=\(String(describing: s.awayFromCamera)) lưới=\(String(describing: s.netClearance)) nảy=\(String(describing: s.landing)) km/h=\(String(describing: s.speed)) xoáy=\(String(describing: s.spinClass))")
+        print("  cú \(s.start)-\(s.end) xa=\(String(describing: s.awayFromCamera)) lưới=\(String(describing: s.netClearance)) nảy=\(String(describing: s.landing)) km/h=\(String(describing: s.speed)) xoáy=\(String(describing: s.spinClass)) tin=\(s.trust ?? 9)")
         if camera != nil, ProcessInfo.processInfo.environment["POINTS"] != nil { print("   ·", s.points.map { String(format: "%.3f %.1f %.1f", $0.time, $0.position.x, $0.position.y) }.joined(separator: ";")) }
     }
     exit(0)
