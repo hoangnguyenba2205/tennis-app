@@ -21,12 +21,15 @@ public struct BallTracker {
         public init() {}
     }
 
-    struct Candidate {
-        var position: Point2
-        var weight: Double
+    package struct Candidate {
+        package var position: Point2
+        package var weight: Double
         /// Xung quanh không có chuyển động nào khác. Tay chân người chơi hầu như không bao giờ đứng riêng.
-        var isolated: Bool
+        package var isolated: Bool
+        package init(position: Point2, weight: Double, isolated: Bool) { self.position = position; self.weight = weight; self.isolated = isolated }
     }
+    /// Vật chuyển động của khung gần nhất đã xét; `rallycut` ghi lại để thử phần nối đường mà không phải giải mã lại video.
+    package private(set) var latest: [Candidate]?
     private struct Track {
         var frames: [Int]
         var points: [Point2]
@@ -84,8 +87,16 @@ public struct BallTracker {
         }
         history.append(frame)
         times.append(time)
+        latest = nil
         guard history.count == 2 * settings.gap + 1 else { return }
-        link(candidates(), frame: times.count - 1 - settings.gap)
+        let found = candidates()
+        latest = found
+        link(found, frame: times.count - 1 - settings.gap)
+    }
+
+    package mutating func add(candidates: [Candidate]?, time: Double) {
+        times.append(time)
+        if let candidates { link(candidates, frame: times.count - 1 - settings.gap) }
     }
 
     /// Các đoạn bay, đã tách tại chỗ nảy hoặc chỗ đánh.

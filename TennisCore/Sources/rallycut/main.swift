@@ -43,14 +43,35 @@ if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]
     settings.camera = camera
     var tracker = BallTracker(width: w, height: h, settings: settings)
     var n = 0, spent = 0.0
-    while true {
+    // CANDS=tep: ghi vật chuyển động từng khung. REPLAY=tep: đọc lại tệp đó thay cho video, nhanh hơn nhiều khi chỉnh phần nối đường.
+    let env = ProcessInfo.processInfo.environment
+    var saved: [Float] = []
+    if let path = env["REPLAY"], let data = FileManager.default.contents(atPath: path) {
+        let v = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        var i = 0
+        while i < v.count {
+            let count = Int(v[i]); i += 1
+            let found = count < 0 ? nil : (0..<count).map { k -> BallTracker.Candidate in
+                let o = i + k * 4
+                return .init(position: Point2(Double(v[o]), Double(v[o + 1])), weight: Double(v[o + 2]), isolated: v[o + 3] > 0)
+            }
+            i += max(0, count) * 4
+            tracker.add(candidates: found, time: Double(n) / fps)
+            n += 1
+        }
+    } else { while true {
         let data = FileHandle.standardInput.readData(ofLength: w * h)
         if data.count < w * h { break }
         let t = Date()
         data.withUnsafeBytes { tracker.add(luma: $0.bindMemory(to: UInt8.self).baseAddress!, stride: w, time: Double(n) / fps) }
         spent += Date().timeIntervalSince(t)
         n += 1
-    }
+        if env["CANDS"] != nil {
+            saved.append(Float(tracker.latest?.count ?? -1))
+            for c in tracker.latest ?? [] { saved += [Float(c.position.x), Float(c.position.y), Float(c.weight), c.isolated ? 1 : 0] }
+        }
+    } }
+    if let path = env["CANDS"] { FileManager.default.createFile(atPath: path, contents: saved.withUnsafeBytes { Data($0) }) }
     let arcs = tracker.finish()
     print(String(format: "%d khung, %.1f ms mỗi khung, %d đoạn bay", n, spent / Double(max(n, 1)) * 1000, arcs.count))
     for a in arcs { print(String(format: "  đoạn %.2f-%.2f  %d điểm  (%.0f,%.0f)->(%.0f,%.0f)", a[0].time, a.last!.time, a.count, a[0].position.x, a[0].position.y, a.last!.position.x, a.last!.position.y))
