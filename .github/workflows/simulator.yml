@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["TennisApp/**", ".github/workflows/simulator.yml"]
+    paths: ["TennisApp/**", "TennisCore/Sources/TennisCore/**", ".github/workflows/simulator.yml"]
 concurrency:
   group: sim
   cancel-in-progress: true

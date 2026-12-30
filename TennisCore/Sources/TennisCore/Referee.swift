@@ -128,6 +128,11 @@ public struct Call: Codable, Hashable, Sendable {
     public var server: CourtEnd
     /// Cách vạch gần nhất bao nhiêu mét ở cú quyết định, dương là ra ngoài.
     public var margin: Double?
+
+    public init(verdict: Verdict, reason: Reason, isSure: Bool, start: Double, end: Double, strokes: Int, server: CourtEnd, margin: Double?) {
+        self.verdict = verdict; self.reason = reason; self.isSure = isSure; self.start = start; self.end = end
+        self.strokes = strokes; self.server = server; self.margin = margin
+    }
 }
 
 /// Quyết định ai thắng pha từ chuỗi cú đánh. Người thắng là người đánh quả cuối cùng rơi trong sân.
