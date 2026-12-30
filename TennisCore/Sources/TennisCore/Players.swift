@@ -114,12 +114,13 @@ public struct SessionStats: Codable, Hashable, Sendable {
     public var issueRate: Double?
     public var shortRate: Double?
     public var topSpeed: Double?
-    /// Số cú của người chơi phía gần máy (hoặc số tiếng bóng khi chưa phân tích).
+    /// Số cú của bên cần xem (hoặc số tiếng bóng khi chưa phân tích).
     public var strokeCount: Int
     /// Phần bóng rơi trong 3 m cuối sân, 0...1.
     public var deepRate: Double?
     public var averageSpeed: Double?
 
+    /// `swings`, `shots`: chỉ của bên cần xem, nơi gọi đã lọc.
     public init(rallies: [Rally], swings: [Swing], shots: [Shot]) {
         rallyCount = rallies.count
         playTime = rallies.map(\.duration).reduce(0, +)
@@ -127,12 +128,12 @@ public struct SessionStats: Codable, Hashable, Sendable {
         longestRally = rallies.map(\.hits.count).max() ?? 0
         serveCount = swings.filter { $0.kind == .serve }.count
         issueRate = swings.count < 5 ? nil : Double(swings.filter { !$0.issues.isEmpty }.count) / Double(swings.count)
-        let mine = shots.filter { $0.awayFromCamera == true && $0.depthClass != nil }
+        let mine = shots.filter { $0.depthClass != nil }
         shortRate = mine.count < 5 ? nil : Double(mine.filter { $0.depthClass == .short }.count) / Double(mine.count)
         topSpeed = shots.compactMap(\.speed).max()
         strokeCount = swings.isEmpty ? rallies.map(\.hits.count).reduce(0, +) : swings.count
         deepRate = mine.count < 5 ? nil : Double(mine.filter { $0.depthClass == .deep }.count) / Double(mine.count)
-        let speeds = shots.filter { $0.awayFromCamera == true }.compactMap(\.speed)
+        let speeds = shots.compactMap(\.speed)
         averageSpeed = speeds.count < 3 ? nil : speeds.reduce(0, +) / Double(speeds.count)
     }
 }

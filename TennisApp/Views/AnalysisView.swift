@@ -10,12 +10,12 @@ struct AnalysisView: View {
     let analyze: () -> Void
     @State private var player: UUID?
 
-    private var swings: [Swing] { session.swings.filter { player == nil || $0.player == player } }
-
     var body: some View {
-        let shots = session.shots
+        let counted = session.counted
+        let swings = counted.swings.filter { player == nil || $0.player == player }
+        let ids = Set(counted.swings.compactMap(\.player)), people = session.players.filter { ids.contains($0.id) || $0.id == player }
         // Lỗi về đường bóng chưa gắn được cho từng người, nên chỉ hiện khi xem chung.
-        let findings = Report.findings(swings: swings, shots: player == nil ? shots : [])
+        let findings = Report.findings(swings: swings, shots: player == nil ? counted.shots : [])
         List {
             #if DEBUG
             if Demo.tab == "map" { map }
@@ -39,13 +39,13 @@ struct AnalysisView: View {
                 }
             }
 
-            if session.players.count > 1 {
-                Section("Người chơi phía gần máy") {
+            if people.count > 1 {
+                Section(counted.isKnown ? tr("Người chơi bên bạn", "Players on your side") : "Người chơi phía gần máy") {
                     Picker("Xem của", selection: $player) {
                         Text("Tất cả").tag(UUID?.none)
-                        ForEach(session.players) { Text($0.name).tag(UUID?.some($0.id)) }
+                        ForEach(people) { Text($0.name).tag(UUID?.some($0.id)) }
                     }
-                    ForEach(session.players) { p in
+                    ForEach(people) { p in
                         HStack {
                             Circle().fill(Color(red: p.shirt[0], green: p.shirt[1], blue: p.shirt[2])).frame(width: 18, height: 18)
                             NameField(name: p.name) { new in
@@ -59,6 +59,13 @@ struct AnalysisView: View {
             }
 
             if session.analyzedCount > 0 {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) { CountedNote(counted: counted) }.font(.callout)
+                    if let first = counted.unsure.first {
+                        Button(tr("Xem pha chưa chắc", "Go to an uncertain rally")) { model.seek(first.start + 0.05); model.pause() }.frame(minHeight: 44)
+                    }
+                } header: { Text(tr("Đang tính cú của ai", "Whose shots are counted")) }
+
                 Section {
                     if findings.isEmpty { Text("Chưa thấy lỗi nào lặp lại đủ nhiều để kết luận.").foregroundStyle(.secondary) }
                     ForEach(findings) { f in
@@ -92,8 +99,8 @@ struct AnalysisView: View {
     }
 
     @ViewBuilder private var map: some View {
-        let sides = session.nearIsMine, isKnown = !sides.isEmpty
-        let spots = session.sure.flatMap { r in (session.analysis[r.id]?.shots ?? []).compactMap { CourtMap.Spot($0, sides[r.id]) } }
+        let sides = session.teamSides, isKnown = !sides.isEmpty
+        let spots = session.sure.flatMap { r in (session.analysis[r.id]?.shots ?? []).compactMap { CourtMap.Spot($0, sides[r.id]?.isNear) } }
         if !spots.isEmpty {
             Section("Điểm bóng nảy") {
                 CourtMap(spots: spots).frame(height: 320)

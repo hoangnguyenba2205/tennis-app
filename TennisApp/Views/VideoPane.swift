@@ -124,9 +124,27 @@ enum Team {
     }
 }
 
+/// Nói rõ số liệu đang tính của ai, và pha nào bị bỏ ra vì chưa chắc.
+struct CountedNote: View {
+    let counted: Session.Counted
+    var body: some View {
+        if !counted.isKnown {
+            Text(tr("Chưa biết bạn là ai trong video, nên đang tính người ở phía gần máy. Nếu hai bên có đổi sân thì số liệu lẫn cú của đối thủ. Bấm \"Bạn ở đâu?\" dưới video để chỉ tính cú của bạn.",
+                    "The app does not know which player is you, so it counts whoever is on the near side. After changing ends this mixes in your opponent. Tap \"Which is you?\" under the video."))
+        } else {
+            Text(tr("Chỉ tính cú của bên bạn. Lúc bạn ở phía xa máy thì chỉ có số liệu về bóng, không xem được tư thế.",
+                    "Only your side is counted. When you are on the far side there is ball data but no form data."))
+            if !counted.unsure.isEmpty {
+                Text(tr("\(counted.unsure.count) pha chưa chắc bạn ở phía nào nên chưa tính.", "\(counted.unsure.count) rallies are left out because your side is not certain.")).bold()
+            }
+        }
+    }
+}
+
 /// Chú thích màu ngay dưới video, kèm chỗ cho biết mình đứng phía nào.
 struct TeamLegend: View {
-    let nearIsMine: Bool?
+    let side: SideFinder.Side?
+    private var nearIsMine: Bool? { side?.isNear }
     let choose: (Bool) -> Void
 
     var body: some View {
@@ -144,7 +162,7 @@ struct TeamLegend: View {
                     Button { choose(false) } label: { row(tr("Phía bên kia lưới", "Far side"), nearIsMine == false) }
                 }
             } label: {
-                Text(nearIsMine == nil ? tr("Bạn ở đâu?", "Which is you?") : tr("Đổi bên", "Swap")).fontWeight(.semibold).frame(minHeight: 44).contentShape(.rect)
+                Text(side == nil ? tr("Bạn ở đâu?", "Which is you?") : side?.isSure == false ? tr("Chưa chắc, chọn", "Not sure, pick") : tr("Đổi bên", "Swap")).fontWeight(.semibold).frame(minHeight: 44).contentShape(.rect)
             }
         }
         .font(.callout).lineLimit(1).minimumScaleFactor(0.8)

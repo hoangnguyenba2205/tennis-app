@@ -54,19 +54,18 @@ struct Session: Identifiable, Codable, Hashable {
 
     var videoURL: URL { Store.videoFolder.appendingPathComponent(videoFile) }
     var hasVideo: Bool { FileManager.default.fileExists(atPath: videoURL.path) }
-    var shots: [Shot] { sure.flatMap { analysis[$0.id]?.shots ?? [] } }
     /// Số giây máy đã chạy để xử lý buổi này.
     var workSeconds: Double?
     /// Các pha máy chưa chắc không tính vào số liệu cho tới khi người dùng giữ lại.
     var unsure: [Rally] { rallies.filter { $0.isUnsure == true } }
     var sure: [Rally] { rallies.filter { $0.isUnsure != true } }
     /// Từng pha, bên người dùng có đứng phía gần máy không. Rỗng khi chưa biết.
-    var nearIsMine: [UUID: Bool] {
+    var teamSides: [UUID: SideFinder.Side] {
         guard let sides, !sides.isEmpty else { return [:] }
         let list = rallies.map { r in
             SideFinder.RallyInfo(start: r.start, end: r.end, players: Dictionary((analysis[r.id]?.swings ?? []).compactMap { $0.player.map { ($0, 1) } }, uniquingKeysWith: +))
         }
-        return Dictionary(zip(rallies, SideFinder.isNear(list, marks: sides)).compactMap { r, v in v.map { (r.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(zip(rallies, SideFinder.sides(list, marks: sides)).compactMap { r, v in v.map { (r.id, $0) } }, uniquingKeysWith: { a, _ in a })
     }
     /// Người dùng cho biết ở pha này mình đứng phía nào.
     mutating func mark(_ rally: Rally, isNear: Bool) {
@@ -74,8 +73,33 @@ struct Session: Identifiable, Codable, Hashable {
         all.append(SideMark(time: (rally.start + rally.end) / 2, isNear: isNear))
         sides = all
     }
-    var swings: [Swing] { sure.flatMap { analysis[$0.id]?.swings ?? [] } }
-    var stats: SessionStats { SessionStats(rallies: sure, swings: swings, shots: shots) }
+
+    /// Những cú được tính vào số liệu và lỗi lặp lại.
+    struct Counted {
+        /// false: chưa biết người dùng là ai nên đang tính người ở phía gần máy.
+        var isKnown = false
+        var swings: [Swing] = [], shots: [Shot] = []
+        /// Các pha chưa chắc người dùng ở phía nào, không tính.
+        var unsure: [Rally] = []
+    }
+    var counted: Counted {
+        let sides = teamSides
+        var c = Counted(isKnown: !sides.isEmpty)
+        for r in sure {
+            guard let a = analysis[r.id] else { continue }
+            var isNear = true
+            if c.isKnown {
+                guard let side = sides[r.id], side.isSure else { c.unsure.append(r); continue }
+                isNear = side.isNear
+            }
+            // Tư thế chỉ xem được ở người phía gần máy; bóng thì biết của cả hai phía.
+            if isNear { c.swings += a.swings }
+            c.shots += a.shots.filter { $0.awayFromCamera == isNear }
+        }
+        return c
+    }
+    var stats: SessionStats { stats(counted) }
+    func stats(_ c: Counted) -> SessionStats { SessionStats(rallies: sure, swings: c.swings, shots: c.shots) }
     var analyzedCount: Int { rallies.filter { analysis[$0.id] != nil }.count }
 }
 

@@ -66,13 +66,13 @@ struct SessionView: View {
     @ViewBuilder private func content(_ session: Session) -> some View {
         let current = model.currentIndex.map { session.rallies[min($0, session.rallies.count - 1)] }
         let shots = current.flatMap { session.analysis[$0.id]?.shots } ?? []
-        let sides = session.nearIsMine
+        let sides = session.teamSides
         let shown = current ?? session.rallies.first { $0.id == focused }
         VStack(spacing: 0) {
-            VideoPane(model: model, session: session, shots: shots, nearIsMine: current.flatMap { sides[$0.id] })
+            VideoPane(model: model, session: session, shots: shots, nearIsMine: current.flatMap { sides[$0.id]?.isNear })
                 .aspectRatio(verticalSize == .compact ? nil : max(session.videoWidth / max(session.videoHeight, 1), 1), contentMode: .fit)
             if verticalSize != .compact, let shown, session.analysis[shown.id]?.shots.isEmpty == false {
-                TeamLegend(nearIsMine: sides[shown.id]) { near in store.update(id) { $0.mark(shown, isNear: near) } }
+                TeamLegend(side: sides[shown.id]) { near in store.update(id) { $0.mark(shown, isNear: near) } }
             }
             PlayerControls(model: model, count: session.rallies.count, editsCut: $editsCut)
             if verticalSize != .compact {

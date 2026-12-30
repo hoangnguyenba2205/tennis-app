@@ -10,6 +10,16 @@ public struct SideMark: Codable, Hashable, Sendable {
 /// Suy ra từng pha người dùng đứng phía nào, để tô màu theo người chứ không theo phía sân.
 /// Đổi sân thì người ở phía gần máy mặc áo khác, nên dựa vào người mà app nhận ra ở phía đó.
 public enum SideFinder {
+    public struct Side: Hashable, Sendable {
+        /// Bên người dùng đứng phía gần máy.
+        public var isNear: Bool
+        /// false: chỉ là đoán theo pha bên cạnh, không nên tính vào số liệu.
+        public var isSure: Bool
+    }
+
+    /// Không nhận ra ai mà pha đã biết gần nhất cách quá chừng này giây thì có thể hai bên đã đổi sân.
+    static let reach = 120.0
+
     public struct RallyInfo: Sendable {
         public var start: Double, end: Double
         /// Số cú của từng người nhận ra được ở phía gần máy.
@@ -19,7 +29,7 @@ public enum SideFinder {
     }
 
     /// Theo thứ tự các pha. nil khi người dùng chưa cho biết lần nào.
-    public static func isNear(_ rallies: [RallyInfo], marks: [SideMark]) -> [Bool?] {
+    public static func sides(_ rallies: [RallyInfo], marks: [SideMark]) -> [Side?] {
         guard !marks.isEmpty else { return rallies.map { _ in nil } }
         let team = teams(rallies)
         let own: [UUID?] = rallies.map { r in
@@ -35,15 +45,24 @@ public enum SideFinder {
 
         func nearest(_ i: Int, _ list: [Int]) -> Int? { list.min { abs(rallies[$0].middle - rallies[i].middle) < abs(rallies[$1].middle - rallies[i].middle) } }
         let known = fixed.keys.sorted()
-        var result: [Bool?] = rallies.indices.map { i in
-            if let v = fixed[i] { return v }
+        // Có người thứ ba thì "không phải mình" chưa chắc đã là đối thủ. Người chỉ thấy ở một pha thì coi là nhận nhầm.
+        let regular = Set(Dictionary(grouping: own.compactMap { $0 }, by: { $0 }).filter { $0.value.count >= 2 }.keys)
+        var result: [Side?] = rallies.indices.map { i in
+            if let v = fixed[i] { return Side(isNear: v, isSure: true) }
             guard let me = own[i] else { return nil }
-            if let j = nearest(i, known.filter { own[$0] == me }) { return fixed[j] }
+            if let j = nearest(i, known.filter { own[$0] == me }) { return Side(isNear: fixed[j]!, isSure: true) }
             // Phía gần máy giờ là người khác: hai bên đã đổi sân.
-            return nearest(i, known.filter { own[$0] != nil }).flatMap { fixed[$0].map(!) }
+            return nearest(i, known.filter { own[$0] != nil }).map { Side(isNear: !fixed[$0]!, isSure: regular.union([me, own[$0]!]).count <= 2) }
         }
         let sure = result.indices.filter { result[$0] != nil }
-        for i in result.indices where result[i] == nil { result[i] = nearest(i, sure).flatMap { result[$0] } }
+        for i in result.indices where result[i] == nil {
+            guard let j = nearest(i, sure), let near = result[j] else { continue }
+            let before = sure.last { $0 < i }.flatMap { result[$0] }, after = sure.first { $0 > i }.flatMap { result[$0] }
+            // Hai pha hai bên giống nhau thì ở giữa cũng vậy.
+            let isBetween = before != nil && before == after
+            let gap = max(0, rallies[i].start - rallies[j].end, rallies[j].start - rallies[i].end)
+            result[i] = Side(isNear: near.isNear, isSure: near.isSure && (isBetween || before?.isNear == near.isNear && after == nil && gap < reach || before == nil && gap < reach))
+        }
         return result
     }
 

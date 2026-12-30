@@ -323,7 +323,7 @@ public struct Finding: Identifiable, Hashable, Sendable {
 }
 
 public enum Report {
-    /// Chỉ nêu lỗi lặp lại: từ 3 lần và từ 30% số cú trở lên.
+    /// Chỉ nêu lỗi lặp lại: từ 3 lần và từ 30% số cú trở lên. `swings`, `shots` chỉ gồm cú của bên cần xem.
     public static func findings(swings: [Swing], shots: [Shot]) -> [Finding] {
         var result: [Finding] = []
         func add(_ id: String, _ title: String, _ advice: String, _ times: [Double], of total: Int) {
@@ -341,14 +341,12 @@ public enum Report {
             add(issue.rawValue, issue.title, issue.advice,
                 relevant.filter { $0.issues.contains(issue) }.map(\.time), of: relevant.count)
         }
-        // Chỉ xét bóng của người đứng gần máy quay.
-        let mine = shots.filter { $0.awayFromCamera == true }
-        let deep = mine.filter { $0.depthClass != nil }
+        let deep = shots.filter { $0.depthClass != nil }
         add("short", tr("Bóng rơi ngắn", "Ball landing short"), tr("Nhắm cao hơn lưới khoảng 1 m và vung hết đà để bóng vào sâu.", "Aim about 1 m above the net and finish the swing to hit deeper."),
             deep.filter { $0.depthClass == .short }.map(\.start), of: deep.count)
         add("out", tr("Bóng ra ngoài cuối sân", "Ball going long"), tr("Thêm xoáy lên hoặc giảm lực, giữ cùng quỹ đạo.", "Add topspin or take some pace off, keeping the same path."),
             deep.filter { $0.depthClass == .out }.map(\.start), of: deep.count)
-        let net = mine.filter { $0.heightClass != nil }
+        let net = shots.filter { $0.heightClass != nil }
         add("low", tr("Bóng đi sát lưới", "Ball too close to the net"), tr("Mở mặt vợt thêm một chút và đánh từ dưới lên.", "Open the racket face a little and swing low to high."),
             net.filter { $0.heightClass == .low }.map(\.start), of: net.count)
         return result.sorted { Double($0.count) / Double($0.total) > Double($1.count) / Double($1.total) }
