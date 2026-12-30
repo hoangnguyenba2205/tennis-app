@@ -28,6 +28,8 @@ struct Session: Identifiable, Codable, Hashable {
     var framing: FramingAdvice?
     /// Còn việc xử lý dở, sẽ làm tiếp khi mở app.
     var needsWork: Bool?
+    /// Video không có tiếng bóng nên pha được cắt theo hình, kém chính xác hơn.
+    var cutBySight: Bool?
     /// Buổi mẫu đi kèm app, không tính vào thống kê.
     var isSample: Bool?
 

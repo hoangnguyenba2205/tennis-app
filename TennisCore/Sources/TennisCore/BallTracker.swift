@@ -11,6 +11,9 @@ public struct BallTracker {
         public var maxMisses = 4
         /// So với khung cách bao xa, tính theo khung hình. Ở cuối sân bóng chỉ nhích 1 pixel mỗi khung nên phải so xa hơn.
         public var gap = 3
+        /// Hàng pixel của vạch cuối sân bên kia, nếu biết. Dưới hàng này nền là mặt sân, bóng luôn sáng hơn nền
+        /// nên vật tối đi là bóng đổ của người.
+        public var groundFrom: Double?
         public init() {}
     }
 
@@ -138,9 +141,14 @@ public struct BallTracker {
             }
             return total - b.area <= max(4, b.area / 2)
         }
+        func isShadow(_ b: Blob) -> Bool {
+            guard let ground = settings.groundFrom, b.sy / b.sum > ground else { return false }
+            let k = Int(b.sy / b.sum) * width + Int(b.sx / b.sum)
+            return history[gap][k] < min(history[0][k], history[2 * gap][k])
+        }
         return blobs.values.filter { b in
             let w = b.x1 - b.x0 + 1, h = b.y1 - b.y0 + 1
-            return b.area >= 3 && max(w, h) <= settings.maxSize && Double(b.area) > 0.3 * Double(w * h)
+            return b.area >= 3 && max(w, h) <= settings.maxSize && Double(b.area) > 0.3 * Double(w * h) && !isShadow(b)
         }
         .map { Candidate(position: Point2($0.sx / $0.sum, $0.sy / $0.sum), weight: $0.sum, isolated: isolated($0)) }
         .sorted { ($0.isolated ? 1 : 0, $0.weight, $0.position.x) > ($1.isolated ? 1 : 0, $1.weight, $1.position.x) }
@@ -243,7 +251,7 @@ public struct BallTracker {
     private func isBall(_ t: Track) -> Bool {
         guard t.points.count >= 7, t.alone * 2 >= t.points.count else { return false }
         let xs = t.points.map(\.x), ys = t.points.map(\.y)
-        guard hypot(xs.max()! - xs.min()!, ys.max()! - ys.min()!) > Double(width) * 0.012 else { return false }
+        guard hypot(xs.max()! - xs.min()!, ys.max()! - ys.min()!) > Double(max(width, height)) * 0.02 else { return false }
         // Tay chân chuyển động giật cục; bóng thì mượt.
         var rough = 0.0
         for i in 2..<t.points.count where t.frames[i] - t.frames[i - 2] == 2 {

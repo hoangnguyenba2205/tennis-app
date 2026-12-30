@@ -15,6 +15,45 @@ final class RallyAnalyzer {
         camera = session.calibration?.camera
     }
 
+    /// Xem hết video để tìm các đoạn bóng bay, dùng khi không nghe được tiếng bóng.
+    static func scan(_ session: Session, progress: @escaping @Sendable (Double) -> Void) async throws -> [Rally] {
+        let asset = AVURLAsset(url: session.videoURL)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw AppError.noVideo }
+        let (fps, size, transform) = try await track.load(.nominalFrameRate, .naturalSize, .preferredTransform)
+        let analyzer = RallyAnalyzer(session: session)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: pixelSettings(size))
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw AppError.reader("định dạng hình lạ") }
+        reader.add(output)
+        guard reader.startReading() else { throw AppError.reader(reader.error?.localizedDescription ?? "") }
+        var tracker: BallTracker?
+        var tracked = CGSize.zero, count = 0
+        while let buffer = output.copyNextSampleBuffer() {
+            if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
+            let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+            autoreleasepool {
+                if let pixels = CMSampleBufferGetImageBuffer(buffer) {
+                    analyzer.followBall(pixels, time, &tracker, &tracked, fps: Double(fps), isUpright: orientation(transform) == .up)
+                }
+            }
+            count += 1
+            if count % 30 == 0 { progress(min(1, time / max(session.duration, 1))) }
+        }
+        if reader.status == .failed { throw AppError.reader(reader.error?.localizedDescription ?? "") }
+        return VisualSegmenter.segment(arcs: tracker?.finish() ?? [], duration: session.duration)
+    }
+
+    private static func pixelSettings(_ size: CGSize) -> [String: Any] {
+        var settings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        let shrink = 1920 / max(size.width, size.height)
+        if shrink < 1 {   // Video 4K: thu về 1080p cho nhanh.
+            settings[kCVPixelBufferWidthKey as String] = Int(size.width * shrink / 2) * 2
+            settings[kCVPixelBufferHeightKey as String] = Int(size.height * shrink / 2) * 2
+        }
+        return settings
+    }
+
     func analyze(_ rally: Rally, players: inout [Player], progress: (Double) -> Void) async throws -> RallyAnalysis {
         let asset = AVURLAsset(url: session.videoURL)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw AppError.noVideo }
@@ -25,13 +64,7 @@ final class RallyAnalyzer {
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = CMTimeRange(start: CMTime(seconds: rally.start, preferredTimescale: 600),
                                        end: CMTime(seconds: rally.end, preferredTimescale: 600))
-        var settings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
-        let shrink = 1920 / max(size.width, size.height)
-        if shrink < 1 {   // Video 4K: thu về 1080p cho nhanh.
-            settings[kCVPixelBufferWidthKey as String] = Int(size.width * shrink / 2) * 2
-            settings[kCVPixelBufferHeightKey as String] = Int(size.height * shrink / 2) * 2
-        }
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: Self.pixelSettings(size))
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw AppError.reader("định dạng hình lạ") }
         reader.add(output)
@@ -53,16 +86,16 @@ final class RallyAnalyzer {
             if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
             let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
             // Tư thế chỉ cần quanh lúc đánh, tối đa 30 hình/giây, để đỡ nóng máy.
-            let wantsPose = time - lastPose > 0.03 && rally.hits.contains { time > $0 - 0.6 && time < $0 + 0.75 }
+            let wantsPose = time - lastPose > 0.03 && (rally.hits.isEmpty || rally.hits.contains { time > $0 - 0.6 && time < $0 + 0.75 })
             autoreleasepool {
                 let handler = VNImageRequestHandler(cmSampleBuffer: buffer, orientation: orientation, options: [:])
-                if let pixels = CMSampleBufferGetImageBuffer(buffer) { followBall(pixels, time, &tracker, &tracked, fps: Double(fps)) }
+                if let pixels = CMSampleBufferGetImageBuffer(buffer) { followBall(pixels, time, &tracker, &tracked, fps: Double(fps), isUpright: orientation == .up) }
                 // Nhận tư thế hỏng (ví dụ trên máy ảo) thì vẫn giữ phần đường bóng.
                 if wantsPose { tried += 1 }
                 if wantsPose, (try? handler.perform([bodyPose])) != nil {
                     worked += 1
                     lastPose = time
-                    let nearHit = rally.hits.contains { abs($0 - time) < 0.1 }
+                    let nearHit = rally.hits.isEmpty || rally.hits.contains { abs($0 - time) < 0.1 }
                     poses.append(people(bodyPose.results ?? [], time: time,
                                         image: nearHit ? CMSampleBufferGetImageBuffer(buffer) : nil, orientation: orientation))
                 }
@@ -78,13 +111,15 @@ final class RallyAnalyzer {
             return TrackPoint(time: point.time, position: Point2(p.x * session.videoWidth, p.y * session.videoHeight))
         } }
         let shots = ShotBuilder(camera: camera, imageWidth: session.videoWidth).build(arcs: arcs)
-        let swings = PlayerFinder.swings(tracks: PlayerFinder.tracks(poses), hits: rally.hits,
-                                         analyzer: SwingAnalyzer(rightHanded: session.rightHanded),
+        let tracks = PlayerFinder.tracks(poses), analyzer = SwingAnalyzer(rightHanded: session.rightHanded)
+        // Không có tiếng bóng thì đoán lúc chạm bóng từ nhịp vung tay.
+        let hits = rally.hits.isEmpty ? tracks.flatMap { analyzer.swingTimes(frames: $0) }.sorted() : rally.hits
+        let swings = PlayerFinder.swings(tracks: tracks, hits: hits, analyzer: analyzer,
                                          camera: camera, players: &players)
         return RallyAnalysis(shots: shots, swings: swings)
     }
 
-    private func followBall(_ pixels: CVPixelBuffer, _ time: Double, _ tracker: inout BallTracker?, _ size: inout CGSize, fps: Double) {
+    private func followBall(_ pixels: CVPixelBuffer, _ time: Double, _ tracker: inout BallTracker?, _ size: inout CGSize, fps: Double, isUpright: Bool) {
         CVPixelBufferLockBaseAddress(pixels, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return }
@@ -92,6 +127,9 @@ final class RallyAnalyzer {
         if tracker == nil {
             var settings = BallTracker.Settings()
             settings.gap = max(1, Int((fps * 0.05).rounded()))
+            if isUpright, let far = session.calibration?.imagePoints.suffix(2).map(\.y).min() {
+                settings.groundFrom = far * Double(h) / max(1, session.videoHeight)
+            }
             tracker = BallTracker(width: w, height: h, settings: settings)
             size = CGSize(width: w, height: h)
         }

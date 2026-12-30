@@ -90,6 +90,11 @@ struct SessionView: View {
                         Button(tr("Thử lại", "Try again")) { queue.add(id) }
                     }.padding(.horizontal).padding(.vertical, 6)
                 }
+                if session.cutBySight == true {
+                    Text(tr("Không nghe được tiếng bóng nên pha được cắt theo hình. Nên xem lại hai mép từng pha.",
+                            "No ball sound was found, so rallies were cut from the picture. Check the edges of each rally."))
+                        .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 4)
+                }
                 if let framing = session.framing, !framing.isGood {
                     Text("\(framing.title). " + (framing.isUsable
                         ? tr("Vẫn phân tích được, số đo kém chính xác hơn.", "Analysis works, measurements are less accurate.")

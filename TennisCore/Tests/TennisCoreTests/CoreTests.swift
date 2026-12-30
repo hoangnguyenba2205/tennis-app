@@ -443,4 +443,34 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(crossed.duration, 1, accuracy: 1e-9)
         XCTAssertEqual(all.limits(of: all[2].id, duration: 40), 20...40)
     }
+
+    func testVisualSegments() {
+        func arc(_ a: Double, _ b: Double) -> [TrackPoint] { [TrackPoint(time: a, position: Point2(0, 0)), TrackPoint(time: b, position: Point2(9, 9))] }
+        let r = VisualSegmenter.segment(arcs: [arc(3, 4), arc(5, 6), arc(9, 9.5), arc(20, 21), arc(40, 41), arc(42, 43), arc(44, 44.8)], duration: 45)
+        XCTAssertEqual(r.map(\.start), [1.5, 38.5], "một đoạn bay lẻ ở giây 20 không phải pha")
+        XCTAssertEqual(r.map(\.end), [11, 45])
+    }
+
+    func testSwingTimesWithoutSound() {
+        let frames = (0..<150).map { i -> PoseFrame in
+            let t = Double(i) / 30
+            let x = [1.0, 3.5].reduce(100.0) { $0 + max(0, min(1, (t - $1 + 0.1) / 0.2)) * 160 }
+            return pose(t, wrist: Point2(x, 160), bentKnee: true)
+        }
+        let times = SwingAnalyzer(rightHanded: true).swingTimes(frames: frames)
+        XCTAssertEqual(times.count, 2)
+        for (a, b) in zip(times, [1.0, 3.5]) { XCTAssertEqual(a, b, accuracy: 0.12) }
+    }
+
+    func testFindsCourtInPortraitVideo() throws {
+        var rng = Rng(s: 8)
+        let shot = courtFrame(pos: Vec3(0.3, -7, 2.4), pitch: 8, yaw: 1, focal: 850, doubles: true, rng: &rng)
+        // Cắt phần giữa thành khung dọc 608x1080 như video đăng mạng.
+        let w = 608, x0 = 656
+        var tall = [UInt8](repeating: 0, count: w * 1080)
+        for y in 0..<1080 { for x in 0..<w { tall[y * w + x] = shot.luma[y * 1920 + x + x0] } }
+        let r = try XCTUnwrap(CourtDetector().detect(luma: tall, stride: w, width: w, height: 1080))
+        XCTAssertEqual(r.camera.position.z, 2.4, accuracy: 0.15)
+        XCTAssertEqual(r.camera.focalLength, 850, accuracy: 40)
+    }
 }

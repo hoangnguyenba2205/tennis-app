@@ -33,8 +33,10 @@ public struct CourtDetector: Sendable {
 
     /// Thử ống kính 1x trước, không được mới thử góc siêu rộng: biết trước tiêu cự thì khó nhầm hơn hẳn.
     public func detect(luma: UnsafePointer<UInt8>, stride: Int, width: Int, height: Int) -> Result? {
-        detect(luma: luma, stride: stride, width: width, height: height, focalRange: 0.6...1.15)
-            ?? detect(luma: luma, stride: stride, width: width, height: height, focalRange: 0.4...0.62)
+        // Ống kính tính theo cạnh dài; video quay dọc thì cạnh ngang là cạnh ngắn.
+        let k = Double(max(width, height)) / Double(max(1, width))
+        return detect(luma: luma, stride: stride, width: width, height: height, focalRange: 0.6 * k...1.15 * k)
+            ?? detect(luma: luma, stride: stride, width: width, height: height, focalRange: 0.4 * k...0.62 * k)
     }
 
     /// `luma`: ảnh xám 8 bit đúng chiều. `focalRange`: tiêu cự chia cho chiều rộng ảnh.

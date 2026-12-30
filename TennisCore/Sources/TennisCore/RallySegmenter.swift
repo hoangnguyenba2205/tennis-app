@@ -97,3 +97,22 @@ public struct RallySegmenter: Sendable {
         if drop >= 2 { group.removeFirst(drop) }
     }
 }
+
+/// Cắt pha bằng hình, dùng khi video không có tiếng bóng (bị lồng nhạc, tắt micro). Kém chắc chắn hơn nghe tiếng.
+public enum VisualSegmenter {
+    /// Bóng bay lên nền sáng hoặc sát người hay mất dấu vài giây, nên cho phép hở lâu hơn so với tiếng.
+    static let maxGap = 5.5
+
+    public static func segment(arcs: [[TrackPoint]], duration: Double) -> [Rally] {
+        let spans = arcs.compactMap { a in a.first.flatMap { f in a.last.map { (f.time, $0.time) } } }.sorted { $0.0 < $1.0 }
+        var groups: [(start: Double, end: Double, count: Int)] = []
+        for s in spans {
+            if let last = groups.last, s.0 - last.end <= maxGap {
+                groups[groups.count - 1].end = max(last.end, s.1)
+                groups[groups.count - 1].count += 1
+            } else { groups.append((s.0, s.1, 1)) }
+        }
+        // Một hai đoạn bay lẻ thường là nhặt bóng hoặc nhồi bóng.
+        return groups.filter { $0.count >= 3 }.map { Rally(start: max(0, $0.start - 1.5), end: min(duration, $0.end + 1.5)) }
+    }
+}

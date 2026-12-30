@@ -32,7 +32,11 @@ if args.count >= 4, args[1] == "court", let w = Int(args[2]), let h = Int(args[3
     exit(0)
 }
 if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]), let fps = Double(args[4]) {
-    var tracker = BallTracker(width: w, height: h)
+    var settings = BallTracker.Settings()
+    settings.gap = max(1, Int((fps * 0.05).rounded()))   // như trong app
+    let xy = args.dropFirst(5).compactMap(Double.init)
+    if xy.count == 8 { settings.groundFrom = min(xy[5], xy[7]) }
+    var tracker = BallTracker(width: w, height: h, settings: settings)
     var n = 0, spent = 0.0
     while true {
         let data = FileHandle.standardInput.readData(ofLength: w * h)
@@ -43,8 +47,8 @@ if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]
         n += 1
     }
     let arcs = tracker.finish()
+    for r in VisualSegmenter.segment(arcs: arcs, duration: Double(n) / fps) { print(String(format: "  pha theo hình %.1f-%.1f", r.start, r.end)) }
     print(String(format: "%d khung, %.1f ms mỗi khung, %d đoạn bay", n, spent / Double(max(n, 1)) * 1000, arcs.count))
-    let xy = args.dropFirst(5).compactMap(Double.init)
     let camera = xy.count == 8 ? CourtCalibration(preset: .serviceToBaseline, imagePoints: stride(from: 0, to: 8, by: 2).map { Point2(xy[$0], xy[$0 + 1]) },
                                                   imageWidth: Double(w), imageHeight: Double(h)).camera : nil
     for a in arcs { print(String(format: "  đoạn %.2f-%.2f  %d điểm  (%.0f,%.0f)->(%.0f,%.0f)", a[0].time, a.last!.time, a.count, a[0].position.x, a[0].position.y, a.last!.position.x, a.last!.position.y)) }

@@ -39,6 +39,16 @@ enum Demo {
             say("XUAT 1 PHA \(try await AVURLAsset(url: clip).load(.duration).seconds) giay")
             let all = try await Exporter.export(s, rallies: s.rallies, name: "ghep")
             say("GHEP \(try await AVURLAsset(url: all).load(.duration).seconds) giay")
+            // Cùng video nhưng coi như không có tiếng bóng (ngưỡng nghe đặt cao tới mức không nghe thấy gì).
+            var mute = try await VideoImport.session(fileName: try VideoImport.copy(URL(fileURLWithPath: video)), date: Date(timeIntervalSince1970: 0))
+            mute.threshold = 500
+            store.add(mute)
+            work.add(mute.id)
+            let start = Date()
+            while work.status != nil, Date().timeIntervalSince(start) < 120 { try await Task.sleep(for: .seconds(0.2)) }
+            let cut = store.session(mute.id)
+            say("MAT TIENG \(Date().timeIntervalSince(start)) giay, theo hinh \(String(describing: cut?.cutBySight)), pha \(cut?.rallies.map { "\($0.start)-\($0.end)" } ?? []), loi \(work.errors)")
+            store.delete(cut ?? mute)
             say("XONG")
             return s.id
         } catch { say("LOI \(error)"); return nil }

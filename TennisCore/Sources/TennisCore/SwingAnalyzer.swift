@@ -149,6 +149,23 @@ public struct SwingAnalyzer: Sendable {
     public var minWristSpeed = 5.0
     public init(rightHanded: Bool) { self.rightHanded = rightHanded }
 
+    /// Đoán lúc chạm bóng khi không có tiếng: chỗ cổ tay vung nhanh nhất, cách nhau ít nhất 1 giây.
+    public func swingTimes(frames: [PoseFrame]) -> [Double] {
+        let wrist: BodyJoint = rightHanded ? .rightWrist : .leftWrist
+        var speeds: [(time: Double, value: Double)] = []
+        for i in frames.indices.dropFirst(2) {
+            let a = frames[i - 2], b = frames[i]
+            guard let p = a.joints[wrist], let q = b.joints[wrist], let body = torso(b), b.time > a.time, b.time - a.time < 0.2 else { continue }
+            speeds.append(((a.time + b.time) / 2, p.distance(to: q) / body.length / (b.time - a.time)))
+        }
+        var picked: [Double] = []
+        // Cao hơn ngưỡng dùng khi có tiếng, vì không có gì khác để xác nhận.
+        for s in speeds.sorted(by: { $0.value > $1.value }) where s.value >= minWristSpeed * 1.4 && picked.allSatisfy({ abs($0 - s.time) >= 1 }) {
+            picked.append(s.time)
+        }
+        return picked.sorted()
+    }
+
     /// `camera` để biết người chơi đứng gần lưới hay không (nhận ra vô lê).
     public func analyze(frames: [PoseFrame], hits: [Double], camera: CameraModel? = nil) -> [Swing] {
         let wrist: BodyJoint = rightHanded ? .rightWrist : .leftWrist

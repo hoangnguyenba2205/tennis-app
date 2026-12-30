@@ -8,7 +8,7 @@ import UserNotifications
 /// Lưu sau mỗi pha nên tắt app lúc nào cũng chỉ mất tối đa pha đang làm; mở lại là làm tiếp.
 @MainActor @Observable
 final class WorkQueue {
-    enum Step: Sendable { case rallies, court, analysis }
+    enum Step: Sendable { case rallies, court, sight, analysis }
     struct Status: Equatable {
         var session: UUID
         var step: Step
@@ -106,30 +106,31 @@ final class WorkQueue {
     // MARK: Các bước
 
     private func process(_ id: UUID) async throws {
-        guard var s = store.session(id) else { return }
+        guard let s = store.session(id) else { return }
         if !s.detectionDone {
             enter(.rallies, at: 0)
             let input = s
-            var silent = false
-            let found: [Rally]
+            var found: [Rally] = []
             do {
                 found = try await retrying { report in
                     try await RallyDetector.detect(url: input.videoURL, duration: input.duration, threshold: input.threshold,
                                                    keepSingleHits: input.keepSingleHits, progress: report)
                 } progress: { [weak self] v in self?.report(v * 0.1) }
-            } catch AppError.noAudio { found = []; silent = true }
-            store.update(id) { $0.rallies = found; $0.analysis = [:]; $0.players = []; $0.detectionDone = true }
-            if silent { throw AppError.noAudio }
-            s = store.session(id) ?? s
+            } catch AppError.noAudio {}
+            // Không nghe được pha nào (bị lồng nhạc, tắt micro): biết sân trước rồi tìm pha bằng hình.
+            let bySight = found.isEmpty
+            if bySight {
+                try await findCourt(id)
+                enter(.sight, at: 0.12)
+                let ready = store.session(id) ?? s
+                found = try await retrying { report in try await RallyAnalyzer.scan(ready, progress: report) }
+                    progress: { [weak self] v in self?.report(0.12 + v * 0.4) }
+            }
+            store.update(id) { $0.rallies = found; $0.analysis = [:]; $0.players = []; $0.detectionDone = true; $0.cutBySight = bySight ? true : nil }
         }
-        if s.calibration == nil, s.framing == nil || s.framing == .noCourt {
-            enter(.court, at: 0.1)
-            let input = s
-            let court = await Task.detached(priority: .userInitiated) { await VideoImport.findCourt(input) }.value
-            try Task.checkCancellation()
-            store.update(id) { $0.calibration = court?.calibration; $0.framing = FramingAdvice.check(court) }
-        }
-        enter(.analysis, at: 0.12)
+        try await findCourt(id)
+        let base = store.session(id)?.cutBySight == true ? 0.52 : 0.12
+        enter(.analysis, at: base)
         let all = max(0.1, (store.session(id)?.rallies ?? []).map(\.duration).reduce(0, +))
         while let now = store.session(id), let rally = now.rallies.first(where: { now.analysis[$0.id] == nil }) {
             let done = now.rallies.filter { now.analysis[$0.id] != nil }.map(\.duration).reduce(0, +)
@@ -139,7 +140,7 @@ final class WorkQueue {
                 let result = try await analyzer.analyze(rally, players: &players, progress: report)
                 if analyzer.posesFailed, await UIApplication.shared.applicationState == .background { throw Paused() }
                 return (result, players)
-            } progress: { [weak self] v in self?.report(0.12 + 0.88 * (done + v * rally.duration) / all) }
+            } progress: { [weak self] v in self?.report(base + (1 - base) * (done + v * rally.duration) / all) }
             // Pha có thể đã bị sửa hoặc xoá trong lúc chờ: chỉ ghi khi hai mép còn như cũ.
             store.update(id) { s in
                 guard let same = s.rallies.first(where: { $0.id == rally.id }), same.start == rally.start, same.end == rally.end else { return }
@@ -147,6 +148,14 @@ final class WorkQueue {
                 s.players = players
             }
         }
+    }
+
+    private func findCourt(_ id: UUID) async throws {
+        guard let input = store.session(id), input.calibration == nil, input.framing == nil || input.framing == .noCourt else { return }
+        enter(.court, at: 0.1)
+        let court = await Task.detached(priority: .userInitiated) { await VideoImport.findCourt(input) }.value
+        try Task.checkCancellation()
+        store.update(id) { $0.calibration = court?.calibration; $0.framing = FramingAdvice.check(court) }
     }
 
     private struct Paused: Error {}
@@ -274,6 +283,7 @@ extension WorkQueue.Status {
         switch step {
         case .rallies: return tr("Đang nghe tiếng bóng để cắt pha", "Listening for hits to cut rallies")
         case .court: return tr("Đang tìm sân trong hình", "Finding the court")
+        case .sight: return tr("Không nghe thấy tiếng bóng, đang tìm pha theo hình", "No ball sound, finding rallies from the picture")
         case .analysis: return tr("Đang xem từng pha", "Analysing rallies")
         }
     }
