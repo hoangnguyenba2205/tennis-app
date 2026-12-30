@@ -54,7 +54,11 @@ struct SessionSummary: View {
         var rows = [("Cả buổi", session.duration.clock), ("Bóng sống", s.playTime.clock), ("Số pha bóng", "\(s.rallyCount)"),
                     ("Pha dài nhất", "\(s.longestRally) tiếng bóng")]
         if session.analyzedCount > 0 {
-            rows.append((counted.isKnown ? tr("Quả giao bên bạn", "Your serves") : "Quả giao phía gần máy", "\(s.serveCount)"))
+            // Ở phía xa thì không nhận được quả giao, đừng ghi 0.
+            if counted.near > 0 {
+                let title = !counted.isKnown ? "Quả giao phía gần máy" : counted.far > 0 ? tr("Quả giao lúc bạn ở gần máy", "Your serves, near side") : tr("Quả giao bên bạn", "Your serves")
+                rows.append((title, "\(s.serveCount)"))
+            }
             if let v = s.topSpeed { rows.append(("Nhanh nhất (ước lượng)", "~\(Int(v / 5) * 5) km/h")) }
         }
         return ScrollView {

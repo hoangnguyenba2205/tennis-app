@@ -81,6 +81,8 @@ struct Session: Identifiable, Codable, Hashable {
         var swings: [Swing] = [], shots: [Shot] = []
         /// Các pha chưa chắc người dùng ở phía nào, không tính.
         var unsure: [Rally] = []
+        /// Số pha người dùng ở phía gần máy và phía xa.
+        var near = 0, far = 0
     }
     var counted: Counted {
         let sides = teamSides
@@ -93,7 +95,7 @@ struct Session: Identifiable, Codable, Hashable {
                 isNear = side.isNear
             }
             // Tư thế chỉ xem được ở người phía gần máy; bóng thì biết của cả hai phía.
-            if isNear { c.swings += a.swings }
+            if isNear { c.swings += a.swings; c.near += 1 } else { c.far += 1 }
             c.shots += a.shots.filter { $0.awayFromCamera == isNear }
         }
         return c
