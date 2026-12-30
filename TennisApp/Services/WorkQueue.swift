@@ -132,7 +132,7 @@ final class WorkQueue {
             let done = now.rallies.filter { now.analysis[$0.id] != nil }.map(\.duration).reduce(0, +)
             let (result, players) = try await retrying { report in
                 var players = now.players
-                let analyzer = RallyAnalyzer(session: now)
+                let analyzer = RallyAnalyzer(session: await VideoImport.following(now, at: [(rally.start + rally.end) / 2]))
                 let known = now.sight?.shots.filter { $0.start >= rally.start && $0.start < rally.end }
                 let result = try await analyzer.analyze(rally, known: known, players: &players, progress: report)
                 if analyzer.posesFailed, await UIApplication.shared.applicationState == .background { throw Paused() }
@@ -155,8 +155,11 @@ final class WorkQueue {
             let part = sight.parts[sight.done]
             let length = { (r: ClosedRange<Double>) in r.upperBound - r.lowerBound }
             let all = max(1, sight.parts.map(length).reduce(0, +)), before = sight.parts.prefix(sight.done).map(length).reduce(0, +)
-            let found = try await retrying { report in try await RallyAnalyzer.scan(now, part, progress: report) }
-                progress: { [weak self] v in self?.report(0.12 + 0.38 * (before + v * length(part)) / all) }
+            let looks = [0.2, 0.5, 0.8].map { part.lowerBound + $0 * length(part) }
+            let found = try await retrying { report in
+                let here = await VideoImport.following(now, at: looks)
+                return try await RallyAnalyzer.scan(here, part, progress: report)
+            } progress: { [weak self] v in self?.report(0.12 + 0.38 * (before + v * length(part)) / all) }
             store.update(id) { $0.sight?.shots += found; $0.sight?.done += 1 }
         }
         store.update(id) { s in

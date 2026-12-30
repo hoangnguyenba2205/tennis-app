@@ -23,6 +23,19 @@ public struct CourtDetector: Sendable {
         return most >= 2 || best.match >= 0.75 ? best : nil
     }
 
+    /// Máy bị xê dịch giữa buổi (tụt chân máy, có người chạm vào): lấy vị trí sân mới ở đoạn đang xem.
+    /// Chỉ tin khi vẫn là cùng một sân nhìn từ cùng một chỗ đặt máy; nil: cứ dùng vị trí cũ.
+    public static func moved(from old: CourtCalibration, seen: [Result]) -> Result? {
+        guard let new = agreed(seen), new.match >= 0.75, let was = old.camera else { return nil }
+        let k = old.imageWidth / new.calibration.imageWidth, now = new.camera
+        let shift = zip(CalibrationPreset.serviceToBaseline.worldPoints, new.calibration.imagePoints).compactMap { world, point in
+            was.project(Vec3(world.x, world.y, 0))?.distance(to: Point2(point.x * k, point.y * k))
+        }.max() ?? .infinity
+        guard shift < old.imageWidth * 0.12, abs(now.position.z - was.position.z) < 1, abs(now.position.y - was.position.y) < 2,
+              abs(now.position.x - was.position.x) < 2 else { return nil }
+        return new
+    }
+
     /// Mức khớp tối thiểu để coi là đã thấy sân.
     public var minMatch = 0.6
     public init() {}

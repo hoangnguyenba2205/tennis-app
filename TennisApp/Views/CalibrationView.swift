@@ -108,7 +108,7 @@ struct CalibrationView: View {
             return
         }
         // Kết quả cũ tính theo sân cũ nên phải phân tích lại.
-        store.update(session.id) { $0.calibration = c; $0.framing = .good; $0.analysis = [:]; $0.players = [] }
+        store.update(session.id) { $0.calibration = c; $0.courtByHand = true; $0.framing = .good; $0.analysis = [:]; $0.players = [] }
         work.add(session.id)
         dismiss()
     }

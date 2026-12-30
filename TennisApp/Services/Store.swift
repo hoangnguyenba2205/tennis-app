@@ -33,6 +33,8 @@ struct Session: Identifiable, Codable, Hashable {
     var keepSingleHits = false
     var rightHanded = true
     var calibration: CourtCalibration?
+    /// Người dùng tự đánh dấu hoặc sửa 4 góc sân.
+    var courtByHand: Bool?
     var analysis: [UUID: RallyAnalysis] = [:]
     var players: [Player] = []
     /// Góc máy lúc quay hoặc lúc nhập. nil: buổi cũ, chưa kiểm tra.

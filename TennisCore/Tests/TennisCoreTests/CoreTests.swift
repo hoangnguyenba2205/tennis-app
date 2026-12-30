@@ -264,6 +264,21 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(CourtDetector.agreed([]))
     }
 
+    /// Chân máy tụt giữa buổi: theo sân mới. Sân khác hẳn (sân bên cạnh) thì không theo.
+    func testFollowsCourtWhenPhoneSlips() throws {
+        func seen(pitch: Double, height: Double = 3, match: Double = 0.95) throws -> CourtDetector.Result {
+            let points = CalibrationPreset.serviceToBaseline.worldPoints.map { project(Vec3($0.x, $0.y, 0), height: height, pitch: pitch) }
+            let c = CourtCalibration(preset: .serviceToBaseline, imagePoints: points, imageWidth: 1920, imageHeight: 1080)
+            return CourtDetector.Result(calibration: c, camera: try XCTUnwrap(c.camera), match: match, score: match)
+        }
+        let old = try seen(pitch: 9).calibration
+        let new = try XCTUnwrap(CourtDetector.moved(from: old, seen: [seen(pitch: 5)]))
+        XCTAssertGreaterThan(old.imagePoints[0].distance(to: new.calibration.imagePoints[0]), 80)
+        XCTAssertNil(CourtDetector.moved(from: old, seen: [try seen(pitch: 5, height: 6)]))
+        XCTAssertNil(CourtDetector.moved(from: old, seen: [try seen(pitch: 5, match: 0.65)]))
+        XCTAssertNil(CourtDetector.moved(from: old, seen: []))
+    }
+
     // MARK: Tư thế
 
     func pose(_ t: Double, wrist: Point2, elbow: Point2 = Point2(150, 160), bentKnee: Bool) -> PoseFrame {
