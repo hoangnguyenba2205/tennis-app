@@ -16,6 +16,25 @@ public struct Rally: Identifiable, Codable, Hashable, Sendable {
     }
 
     public var duration: Double { end - start }
+
+    /// Pha sau khi kéo mép: ngắn nhất 1 giây, không chồm sang pha bên cạnh, bỏ tiếng bóng nằm ngoài.
+    public func trimmed(start: Double, end: Double, within limits: ClosedRange<Double>) -> Rally {
+        var r = self
+        r.start = max(limits.lowerBound, min(start, self.end - 1))
+        r.end = min(limits.upperBound, max(end, r.start + 1))
+        r.hits = hits.filter { $0 >= r.start && $0 <= r.end }
+        return r
+    }
+}
+
+extension Array where Element == Rally {
+    /// Khoảng một pha được phép nới tới: hết pha trước tới đầu pha sau.
+    public func limits(of id: UUID, duration: Double) -> ClosedRange<Double> {
+        guard let r = first(where: { $0.id == id }) else { return 0...Swift.max(0, duration) }
+        let before = filter { $0.id != id && $0.end <= r.start + 0.01 }.map(\.end).max() ?? 0
+        let after = filter { $0.id != id && $0.start >= r.end - 0.01 }.map(\.start).min() ?? duration
+        return Swift.min(before, r.start)...Swift.max(after, r.end)
+    }
 }
 
 /// Gom tiếng đánh bóng thành từng pha.

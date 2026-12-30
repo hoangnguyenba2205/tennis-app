@@ -67,7 +67,7 @@ extension Shot {
     /// Ví dụ: "Qua lưới 0,8 m · Sâu · ~95 km/h · Xoáy lên"
     var summary: String {
         var parts: [String] = []
-        if let c = netClearance { parts.append(c < 0 ? "Chạm lưới" : "Qua lưới \(c.formatted(.number.precision(.fractionLength(1)))) m") }
+        if let c = netClearance { parts.append(c < 0 ? tr("Chạm lưới", "Hit net") : tr("Qua lưới", "Over net by") + " \(c.formatted(.number.precision(.fractionLength(1)).locale(AppLanguage.current.locale))) m") }
         if let d = depthClass { parts.append(d.title) }
         if let v = speed { parts.append("~\(Int((v / 5).rounded()) * 5) km/h") }
         if let s = spinClass { parts.append(s.title) }
@@ -87,10 +87,10 @@ extension Shot {
 extension DepthClass {
     var title: String {
         switch self {
-        case .short: return "Ngắn"
-        case .middle: return "Giữa sân"
-        case .deep: return "Sâu"
-        case .out: return "Ra ngoài"
+        case .short: return tr("Ngắn", "Short")
+        case .middle: return tr("Giữa sân", "Mid-court")
+        case .deep: return tr("Sâu", "Deep")
+        case .out: return tr("Ra ngoài", "Long")
         }
     }
 }
@@ -98,9 +98,9 @@ extension DepthClass {
 extension SpinClass {
     var title: String {
         switch self {
-        case .topspin: return "Xoáy lên"
-        case .flat: return "Phẳng"
-        case .slice: return "Cắt"
+        case .topspin: return tr("Xoáy lên", "Topspin")
+        case .flat: return tr("Phẳng", "Flat")
+        case .slice: return tr("Cắt", "Slice")
         }
     }
 }
@@ -130,6 +130,72 @@ struct BallPath: View {
     }
 }
 
+/// Dải thời gian quanh pha đang xem. Kéo hai mép để chỉnh chỗ cắt, video nhảy theo ngay để nhìn.
+struct TrimBar: View {
+    let model: PlayerModel
+    let rally: Rally
+    let limits: ClosedRange<Double>
+    let save: (Rally) -> Void
+    @State private var draft: Rally?
+
+    private static let handle = 22.0
+    /// Phần thừa hiện hai bên để có chỗ kéo ra.
+    private var shown: ClosedRange<Double> { max(0, rally.start - 4)...(rally.end + 4) }
+
+    var body: some View {
+        let now = draft ?? rally
+        VStack(spacing: 2) {
+            GeometryReader { geo in
+                let width = geo.size.width, span = shown.upperBound - shown.lowerBound
+                let at = { (t: Double) -> Double in min(width, max(0, (t - shown.lowerBound) / span * width)) }
+                let a = max(Self.handle, at(now.start)), b = min(width - Self.handle, at(now.end))
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 6).fill(Color(.systemGray5))
+                    Rectangle().fill(.tint.opacity(0.25)).frame(width: max(0, b - a)).offset(x: a)
+                    ForEach(rally.hits, id: \.self) { hit in
+                        Rectangle().fill(.secondary).frame(width: 2, height: 16).offset(x: at(hit) - 1, y: 14)
+                    }
+                    Rectangle().fill(.primary).frame(width: 2).offset(x: at(model.time) - 1)
+                    grip("chevron.compact.left", x: a - Self.handle) { x in
+                        now.trimmed(start: shown.lowerBound + (x + Self.handle) / width * span, end: now.end, within: limits)
+                    } seek: { $0.start }
+                        .accessibilityLabel(tr("Mép đầu pha", "Rally start"))
+                    grip("chevron.compact.right", x: b) { x in
+                        now.trimmed(start: now.start, end: shown.lowerBound + x / width * span, within: limits)
+                    } seek: { $0.end }
+                        .accessibilityLabel(tr("Mép cuối pha", "Rally end"))
+                }
+                .coordinateSpace(.named("trim"))
+            }
+            .frame(height: 44)
+            Text(draft == nil ? tr("Kéo hai mép để chỉnh chỗ cắt", "Drag the edges to adjust the cut")
+                 : "\(now.start.clock) - \(now.end.clock), " + tr("dài", "lasts") + " \(now.duration.formatted(.number.precision(.fractionLength(1)).locale(AppLanguage.current.locale))) s")
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .padding(.horizontal)
+    }
+
+    private func grip(_ icon: String, x: Double, change: @escaping (Double) -> Rally, seek: @escaping (Rally) -> Double) -> some View {
+        RoundedRectangle(cornerRadius: 6).fill(.tint)
+            .overlay { Image(systemName: icon).foregroundStyle(.white).bold() }
+            .frame(width: Self.handle, height: 44)
+            .padding(.horizontal, 11).contentShape(.rect)   // vùng chạm 44 điểm
+            .offset(x: x - 11)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("trim"))
+                .onChanged { v in
+                    if draft == nil { model.pause() }
+                    let new = change(v.location.x - Self.handle / 2)
+                    draft = new
+                    model.scrub(to: seek(new))
+                }
+                .onEnded { _ in
+                    // Giữ tiếng bóng gốc để tính lại từ đầu, vì lúc kéo qua kéo lại có thể đã bỏ bớt.
+                    if let d = draft { save(rally.trimmed(start: d.start, end: d.end, within: limits)) }
+                    draft = nil
+                })
+    }
+}
+
 struct PlayerControls: View {
     @Bindable var model: PlayerModel
     let count: Int
@@ -137,16 +203,16 @@ struct PlayerControls: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 0) {
-                control("Pha trước", "backward.end.fill") { model.previous() }
-                control("Lùi một khung hình", "backward.frame.fill") { model.step(-1) }.buttonRepeatBehavior(.enabled)
-                control(model.isPlaying ? "Dừng" : "Phát", model.isPlaying ? "pause.fill" : "play.fill") { model.toggle() }
-                control("Tới một khung hình", "forward.frame.fill") { model.step(1) }.buttonRepeatBehavior(.enabled)
-                control("Pha sau", "forward.end.fill") { model.next() }
+                control(tr("Pha trước", "Previous"), "backward.end.fill") { model.previous() }
+                control(tr("Lùi 1 hình", "Frame back"), "backward.frame.fill") { model.step(-1) }.buttonRepeatBehavior(.enabled)
+                control(model.isPlaying ? tr("Dừng", "Pause") : tr("Phát", "Play"), model.isPlaying ? "pause.fill" : "play.fill") { model.toggle() }
+                control(tr("Tới 1 hình", "Frame on"), "forward.frame.fill") { model.step(1) }.buttonRepeatBehavior(.enabled)
+                control(tr("Pha sau", "Next"), "forward.end.fill") { model.next() }
             }.font(.title2)
             HStack {
-                Text(model.currentIndex.map { "Pha \($0 + 1)/\(count)" } ?? model.time.clock).font(.caption.monospacedDigit())
+                Text(model.currentIndex.map { tr("Pha \($0 + 1)/\(count)", "Rally \($0 + 1)/\(count)") } ?? model.time.clock).font(.caption.monospacedDigit())
                 Spacer()
-                Toggle("Bỏ qua lúc nghỉ", isOn: $model.skipsDeadTime).toggleStyle(.button).font(.caption)
+                Toggle(tr("Bỏ qua lúc nghỉ", "Skip breaks"), isOn: $model.skipsDeadTime).toggleStyle(.button).font(.caption)
                 Picker("Tốc độ", selection: $model.speed) {
                     ForEach([Float(0.1), 0.25, 0.5, 1, 1.5], id: \.self) { Text("\($0.formatted())x").tag($0) }
                 }.font(.caption)
@@ -156,7 +222,12 @@ struct PlayerControls: View {
     }
 
     private func control(_ label: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect) }
-            .accessibilityLabel(label)
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(label).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 52).contentShape(.rect)
+        }
     }
 }

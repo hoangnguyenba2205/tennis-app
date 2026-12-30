@@ -430,4 +430,17 @@ final class CoreTests: XCTestCase {
         let again = try JSONDecoder().decode(Swing.self, from: JSONEncoder().encode(s))
         XCTAssertEqual(again, s)
     }
+
+    func testTrimStaysBetweenNeighbours() {
+        let all = [Rally(start: 0, end: 10, hits: [2, 9]), Rally(start: 12, end: 20, hits: [13, 15, 19]), Rally(start: 25, end: 30)]
+        let limits = all.limits(of: all[1].id, duration: 40)
+        XCTAssertEqual(limits, 10...25)
+        let wide = all[1].trimmed(start: 5, end: 28, within: limits)
+        XCTAssertEqual([wide.start, wide.end], [10, 25])
+        let narrow = all[1].trimmed(start: 14, end: 16, within: limits)
+        XCTAssertEqual(narrow.hits, [15])
+        let crossed = all[1].trimmed(start: 19.9, end: 20, within: limits)
+        XCTAssertEqual(crossed.duration, 1, accuracy: 1e-9)
+        XCTAssertEqual(all.limits(of: all[2].id, duration: 40), 20...40)
+    }
 }

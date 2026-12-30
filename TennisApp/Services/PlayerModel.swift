@@ -49,6 +49,25 @@ final class PlayerModel {
         }
     }
 
+    @ObservationIgnored private var scrubTarget: Double?
+
+    /// Tua theo ngón tay: chờ khung hình trước hiện xong rồi mới tua tiếp, để hình đổi liên tục thay vì đứng yên.
+    func scrub(to t: Double) {
+        if scrubTarget != nil { scrubTarget = t; return }
+        scrubTarget = t
+        isSeeking = true
+        time = t
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let latest = self.scrubTarget
+                self.scrubTarget = nil
+                self.isSeeking = false
+                if let latest, latest != t { self.scrub(to: latest) }
+            }
+        }
+    }
+
     func play(_ rally: Rally) { seek(rally.start); play() }
     func play() { player.playImmediately(atRate: speed); isPlaying = true }
     func pause() { player.pause(); isPlaying = false }

@@ -34,8 +34,13 @@ struct SessionsView: View {
             }
             .overlay {
                 if store.sessions.isEmpty, !isImporting {
-                    ContentUnavailableView("Chưa có buổi tập nào", systemImage: "video.badge.plus",
-                                           description: Text("Đặt máy cố định sau vạch cuối sân, càng cao càng tốt, rồi bấm Quay buổi mới. Có video sẵn thì bấm dấu cộng để nhập."))
+                    ContentUnavailableView {
+                        Label("Chưa có buổi tập nào", systemImage: "video.badge.plus")
+                    } description: {
+                        Text("Đặt máy cố định sau vạch cuối sân, càng cao càng tốt, rồi bấm Quay buổi mới. Có video sẵn thì bấm dấu cộng để nhập.")
+                    } actions: {
+                        Button(tr("Xem thử buổi mẫu", "Try the sample session"), action: addSample).font(.headline).frame(minHeight: 44)
+                    }
                 }
             }
             .overlay {
@@ -78,7 +83,7 @@ struct SessionsView: View {
             .disabled(isImporting)
         }
         #if DEBUG
-        .task { if let id = await Demo.run(store, work) { path = [id] } }
+        .task { if let id = await Demo.run(store, work), Demo.tab != "home" { path = [id] } }
         #endif
         .onChange(of: picked) { _, item in
             guard let item else { return }
@@ -119,6 +124,16 @@ struct SessionsView: View {
         store.add(session)
         work.add(session.id)
         path = [session.id]
+    }
+
+    private func addSample() {
+        guard let url = Bundle.main.url(forResource: "buoi-mau", withExtension: "mp4") else { return }
+        run {
+            var s = try await VideoImport.session(fileName: try VideoImport.copy(url), date: Date())
+            s.title = tr("Buổi mẫu (hình mô phỏng)", "Sample session (simulated)")
+            s.isSample = true
+            add(s)
+        }
     }
 
     private func row(_ s: Session) -> some View {

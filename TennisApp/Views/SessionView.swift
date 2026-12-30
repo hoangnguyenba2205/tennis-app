@@ -16,6 +16,9 @@ struct SessionView: View {
     @State private var shared: SharedFile?
     @State private var showsCalibration = false
     @State private var showsRelink = false
+    /// Pha đang chỉnh: giữ nguyên cả khi kéo mép ra ngoài pha.
+    @State private var focused: UUID?
+    @State private var undo: (rally: Rally, analysis: RallyAnalysis?)?
 
     init(session: Session) {
         id = session.id
@@ -36,6 +39,9 @@ struct SessionView: View {
                     if !Demo.tab.isEmpty { model.seek(3.7) }
                     #endif
                     if !session.detectionDone, session.hasVideo, session.needsWork != true { queue.add(id) }
+                }
+                .onChange(of: model.currentIndex, initial: true) { _, i in
+                    if let i, model.rallies.indices.contains(i) { focused = model.rallies[i].id }
                 }
                 .onChange(of: session.rallies) { _, new in model.rallies = new }
                 .onDisappear {
@@ -58,6 +64,14 @@ struct SessionView: View {
                 .aspectRatio(verticalSize == .compact ? nil : max(session.videoWidth / max(session.videoHeight, 1), 1), contentMode: .fit)
             PlayerControls(model: model, count: session.rallies.count)
             if verticalSize != .compact {
+                if let current = session.rallies.first(where: { $0.id == focused }) {
+                    TrimBar(model: model, rally: current, limits: session.rallies.limits(of: current.id, duration: session.duration)) { trim(session, $0) }
+                        .id(current.id)
+                }
+                if let undo {
+                    Button(tr("Hoàn tác chỗ vừa cắt", "Undo trim"), systemImage: "arrow.uturn.backward") { restore(undo) }
+                        .font(.callout).frame(minHeight: 44)
+                }
                 if let progress {
                     HStack {
                         ProgressView(value: progress.value) { Text(progress.text).font(.caption) }
@@ -100,6 +114,31 @@ struct SessionView: View {
                 }
             }
         }
+    }
+
+    private func trim(_ s: Session, _ new: Rally) {
+        guard let old = s.rallies.first(where: { $0.id == new.id }), old != new else { return }
+        undo = (old, s.analysis[old.id])
+        // Nới ra thì có thêm hình chưa xem nên phân tích lại; thu vào thì chỉ bỏ phần nằm ngoài.
+        let isWider = new.start < old.start - 0.2 || new.end > old.end + 0.2
+        store.update(id) { s in
+            guard let i = s.rallies.firstIndex(where: { $0.id == new.id }) else { return }
+            s.rallies[i] = new
+            if isWider { s.analysis[new.id] = nil } else {
+                s.analysis[new.id]?.shots.removeAll { $0.start < new.start || $0.start > new.end }
+                s.analysis[new.id]?.swings.removeAll { $0.time < new.start || $0.time > new.end }
+            }
+        }
+        if isWider { queue.add(id) }
+    }
+
+    private func restore(_ old: (rally: Rally, analysis: RallyAnalysis?)) {
+        store.update(id) { s in
+            guard let i = s.rallies.firstIndex(where: { $0.id == old.rally.id }) else { return }
+            s.rallies[i] = old.rally
+            s.analysis[old.rally.id] = old.analysis
+        }
+        undo = nil
     }
 
     private func start(_ text: String, _ job: @escaping @MainActor () async throws -> Void) {

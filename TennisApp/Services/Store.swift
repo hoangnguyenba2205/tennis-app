@@ -28,6 +28,8 @@ struct Session: Identifiable, Codable, Hashable {
     var framing: FramingAdvice?
     /// Còn việc xử lý dở, sẽ làm tiếp khi mở app.
     var needsWork: Bool?
+    /// Buổi mẫu đi kèm app, không tính vào thống kê.
+    var isSample: Bool?
 
     var videoURL: URL { Store.videoFolder.appendingPathComponent(videoFile) }
     var hasVideo: Bool { FileManager.default.fileExists(atPath: videoURL.path) }

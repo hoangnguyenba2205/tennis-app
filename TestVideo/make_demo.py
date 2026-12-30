@@ -1,3 +1,4 @@
+# Thêm tham số thứ hai bất kỳ để bỏ hình người (buổi mẫu đi kèm app).
 # Video giả: sân + bóng bay đúng vật lý + tiếng đánh. Dùng để thử app trên máy ảo.
 import math,random,subprocess,sys,wave,struct
 from PIL import Image,ImageDraw,ImageFilter
@@ -55,8 +56,8 @@ def person(im,cx,cy,h,c,t,ph):
     q.line((*hip,*sh),fill=c,width=int(h*.22));q.ellipse((cx-h*.07,cy-h,cx+h*.07,cy-h*.86),fill=(200,150,120))
 for i in range(D*FPS):
     im=bg.copy();t=i/FPS
-    x,y,z=pr(-2.5,.3,0);person(im,x,y,f*1.8/z,(200,40,40),t,0)
-    x,y,z=pr(1.5,L+1,0);person(im,x,y,f*1.8/z,(40,60,200),t,1.7)
+    if len(sys.argv)<3: x,y,z=pr(-2.5,.3,0);person(im,x,y,f*1.8/z,(200,40,40),t,0)
+    if len(sys.argv)<3: x,y,z=pr(1.5,L+1,0);person(im,x,y,f*1.8/z,(40,60,200),t,1.7)
     if i in pos:
         x,y,z=pr(*pos[i]);r=max(1.5,f*.0335/z);ImageDraw.Draw(im).ellipse((x-r,y-r,x+r,y+r),fill=(225,245,70))
     pp.stdin.write(im.tobytes())

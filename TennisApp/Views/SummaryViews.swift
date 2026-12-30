@@ -83,7 +83,7 @@ struct TrendsView: View {
 
     var body: some View {
         // Tính một lần cho mỗi buổi rồi dùng cho mọi biểu đồ.
-        let data = store.sessions.filter(\.detectionDone).sorted { $0.date < $1.date }.map { (date: $0.date, stats: $0.stats) }
+        let data = store.sessions.filter { $0.detectionDone && $0.isSample != true }.sorted { $0.date < $1.date }.map { (date: $0.date, stats: $0.stats) }
         NavigationStack {
             List {
                 ForEach(metrics) { m in
