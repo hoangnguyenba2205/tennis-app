@@ -146,11 +146,11 @@ struct RecordView: View {
                 }
                 Label(advice.title, systemImage: advice.isGood ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.title2.bold()).foregroundStyle(color)
-                Text(advice.fix).font(.body)
+                if !advice.isGood || umpire?.role != .main || umpire?.isLinked == true { Text(advice.fix).font(.body) }
                 ForEach(warnings, id: \.self) { Text($0).font(.body.bold()).foregroundStyle(Self.bad) }
                 Spacer(minLength: 0)
                 if let umpire { LinkStatus(umpire: umpire) }
-                Text(status(minutes, battery)).font(.callout)
+                if umpire?.role != .main || umpire?.isLinked == true { Text(status(minutes, battery)).font(.callout) }   // nhường chỗ cho mã nối
                 if umpire?.role != .second { Button { Task { if let umpire { await umpire.begin() } else { await model.record() } } } label: {
                     Text(umpire == nil ? (advice.isGood ? tr("Bắt đầu quay", "Start recording") : tr("Vẫn quay", "Record anyway"))
                          : (advice.isGood ? tr("Bắt đầu trận", "Start match") : tr("Vẫn bắt đầu", "Start anyway")))

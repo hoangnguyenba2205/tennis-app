@@ -113,11 +113,12 @@ final class Umpire {
         var strokes = mine.strokes, hits = mine.hits, through = mine.through
         // Máy kia chậm quá 2,5 giây thì không chờ nữa.
         var isPair = false
-        if isLinked, let offset = sync.offset, theirs.through - offset > mine.through - 2.5 {
+        let blind = recorder.lockedCourt == nil   // máy này không thấy sân thì chỉ dựa vào máy kia
+        if isLinked, let offset = sync.offset, theirs.through > 0, blind || theirs.through - offset > mine.through - 2.5 {
             strokes = StrokeMerger.merge(strokes, theirs.strokes.map { $0.flipped().shifted(by: -offset) })
             hits = (hits + theirs.hits.map { $0 - offset }).sorted()
-            through = min(through, theirs.through - offset)
-            isPair = true
+            through = blind ? theirs.through - offset : min(through, theirs.through - offset)
+            isPair = !blind
         }
         if let t = talking { hits.removeAll { t.contains($0) } }
         guard let call = referee.call(strokes.filter { $0.start > closed }, hits: hits.filter { $0 > closed }, server: score.serverEnd, through: through, isPair: isPair) else { return }
