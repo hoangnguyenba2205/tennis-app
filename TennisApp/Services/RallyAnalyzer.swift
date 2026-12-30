@@ -1,5 +1,5 @@
 import AVFoundation
-import CoreImage
+import CoreML
 import TennisCore
 import Vision
 
@@ -7,7 +7,8 @@ import Vision
 final class RallyAnalyzer {
     private let session: Session
     private let camera: CameraModel?
-    private let context = CIContext(options: [.workingColorSpace: NSNull()])
+    /// Mọi lần nhận tư thế đều hỏng: thường do iOS không cho dùng chip đồ hoạ khi app chạy nền.
+    private(set) var posesFailed = false
 
     init(session: Session) {
         self.session = session
@@ -37,6 +38,12 @@ final class RallyAnalyzer {
         guard reader.startReading() else { throw AppError.reader(reader.error?.localizedDescription ?? "") }
 
         let bodyPose = VNDetectHumanBodyPoseRequest()
+        // Ưu tiên chip Neural Engine: chạy được cả khi app ở nền và ít nóng máy hơn.
+        if let devices = try? bodyPose.supportedComputeStageDevices[.main],
+           let engine = devices.first(where: { if case .neuralEngine = $0 { return true } else { return false } }) {
+            bodyPose.setComputeDevice(engine, for: .main)
+        }
+        var tried = 0, worked = 0
 
         var tracker: BallTracker?
         var tracked = CGSize.zero
@@ -51,7 +58,9 @@ final class RallyAnalyzer {
                 let handler = VNImageRequestHandler(cmSampleBuffer: buffer, orientation: orientation, options: [:])
                 if let pixels = CMSampleBufferGetImageBuffer(buffer) { followBall(pixels, time, &tracker, &tracked, fps: Double(fps)) }
                 // Nhận tư thế hỏng (ví dụ trên máy ảo) thì vẫn giữ phần đường bóng.
+                if wantsPose { tried += 1 }
                 if wantsPose, (try? handler.perform([bodyPose])) != nil {
+                    worked += 1
                     lastPose = time
                     let nearHit = rally.hits.contains { abs($0 - time) < 0.1 }
                     poses.append(people(bodyPose.results ?? [], time: time,
@@ -61,6 +70,8 @@ final class RallyAnalyzer {
             progress(min(1, max(0, (time - rally.start) / max(rally.duration, 0.1))))
         }
         if reader.status == .failed { throw AppError.reader(reader.error?.localizedDescription ?? "") }
+
+        posesFailed = tried > 0 && worked == 0
 
         let arcs = (tracker?.finish() ?? []).map { arc in arc.map { point -> TrackPoint in
             let p = Self.rotate(point.position, orientation, tracked)
@@ -130,8 +141,7 @@ final class RallyAnalyzer {
             found = found.filter { torso($0) > biggest * 0.45 }
         }
         if let image {
-            let picture = CIImage(cvPixelBuffer: image).oriented(orientation)
-            for i in found.indices { found[i].shirt = shirt(found[i], in: picture) }
+            for i in found.indices { found[i].shirt = shirt(found[i], in: image, orientation) }
         }
         return found
     }
@@ -142,22 +152,44 @@ final class RallyAnalyzer {
         return abs(h.y - s.y)
     }
 
-    private func shirt(_ f: PoseFrame, in picture: CIImage) -> [Double]? {
+    /// Màu trung bình ở ngực áo, đọc thẳng từ điểm ảnh YCbCr bằng CPU.
+    private func shirt(_ f: PoseFrame, in image: CVPixelBuffer, _ o: CGImagePropertyOrientation) -> [Double]? {
         let corners = [BodyJoint.leftShoulder, .rightShoulder, .leftHip, .rightHip].compactMap { f.joints[$0] }
-        guard corners.count == 4 else { return nil }
+        guard corners.count == 4, CVPixelBufferGetPlaneCount(image) == 2 else { return nil }
         let cx = corners.map(\.x).reduce(0, +) / 4, height = torso(f)
         let top = min(corners[0].y, corners[1].y)
         let w = max(4, height * 0.3), h = max(4, height * 0.5)
-        // Core Image cũng có gốc dưới trái.
-        let area = CGRect(x: cx - w / 2, y: session.videoHeight - top - height * 0.2 - h, width: w, height: h)
-            .offsetBy(dx: picture.extent.minX, dy: picture.extent.minY).intersection(picture.extent)
-        guard !area.isEmpty, let filter = CIFilter(name: "CIAreaAverage", parameters: [
-            kCIInputImageKey: picture, kCIInputExtentKey: CIVector(cgRect: area),
-        ]), let average = filter.outputImage else { return nil }
-        var pixel = [UInt8](repeating: 0, count: 4)
-        context.render(average, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                       format: .RGBA8, colorSpace: nil)
-        return pixel.prefix(3).map { Double($0) / 255 }
+        CVPixelBufferLockBaseAddress(image, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(image, 0)?.assumingMemoryBound(to: UInt8.self),
+              let cBase = CVPixelBufferGetBaseAddressOfPlane(image, 1)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let iw = CVPixelBufferGetWidth(image), ih = CVPixelBufferGetHeight(image)
+        let yRow = CVPixelBufferGetBytesPerRowOfPlane(image, 0), cRow = CVPixelBufferGetBytesPerRowOfPlane(image, 1)
+        var y = 0.0, cb = 0.0, cr = 0.0, n = 0.0
+        for i in 0..<10 {
+            for j in 0..<10 {
+                // Hình đúng chiều (0...1) -> khung hình gốc.
+                let u = (cx - w / 2 + w * (Double(i) + 0.5) / 10) / session.videoWidth
+                let v = (top + height * 0.2 + h * (Double(j) + 0.5) / 10) / session.videoHeight
+                let raw: Point2
+                switch o {
+                case .right: raw = Point2(v, 1 - u)
+                case .left: raw = Point2(1 - v, u)
+                case .down: raw = Point2(1 - u, 1 - v)
+                default: raw = Point2(u, v)
+                }
+                let px = Int(raw.x * Double(iw)), py = Int(raw.y * Double(ih))
+                guard px >= 0, py >= 0, px < iw, py < ih else { continue }
+                y += Double(yBase[py * yRow + px])
+                cb += Double(cBase[py / 2 * cRow + px / 2 * 2])
+                cr += Double(cBase[py / 2 * cRow + px / 2 * 2 + 1])
+                n += 1
+            }
+        }
+        guard n > 20 else { return nil }
+        // BT.709, dải 16...235.
+        let l = (y / n - 16) * 1.164, b = cb / n - 128, r = cr / n - 128
+        return [l + 1.793 * r, l - 0.213 * b - 0.533 * r, l + 2.112 * b].map { min(1, max(0, $0 / 255)) }
     }
 
     static func orientation(_ t: CGAffineTransform) -> CGImagePropertyOrientation {

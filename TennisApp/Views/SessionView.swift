@@ -5,6 +5,7 @@ struct SessionView: View {
     enum Tab: String, CaseIterable { case rallies = "Pha bóng", analysis = "Phân tích", summary = "Tóm tắt" }
 
     @Environment(Store.self) private var store
+    @Environment(WorkQueue.self) private var queue
     @Environment(\.verticalSizeClass) private var verticalSize
     let id: UUID
     @State private var model: PlayerModel
@@ -34,7 +35,7 @@ struct SessionView: View {
                     if Demo.tab == "court" { showsCalibration = true }
                     if !Demo.tab.isEmpty { model.seek(3.7) }
                     #endif
-                    if !session.detectionDone, session.hasVideo, work == nil { detect(session) }
+                    if !session.detectionDone, session.hasVideo, session.needsWork != true { queue.add(id) }
                 }
                 .onChange(of: session.rallies) { _, new in model.rallies = new }
                 .onDisappear {
@@ -63,6 +64,24 @@ struct SessionView: View {
                         Button("Dừng") { work?.cancel() }
                     }.padding(.horizontal).padding(.vertical, 6)
                 }
+                if let now = queue.status, now.session == id {
+                    HStack {
+                        ProgressView(value: now.fraction) { Text("\(now.title). \(now.remainingText)").font(.caption) }
+                        Button(tr("Dừng", "Stop")) { queue.cancel(id) }
+                    }.padding(.horizontal).padding(.vertical, 6)
+                }
+                if let error = queue.errors[id] {
+                    HStack {
+                        Text(error).font(.footnote)
+                        Button(tr("Thử lại", "Try again")) { queue.add(id) }
+                    }.padding(.horizontal).padding(.vertical, 6)
+                }
+                if let framing = session.framing, !framing.isGood {
+                    Text("\(framing.title). " + (framing.isUsable
+                        ? tr("Vẫn phân tích được, số đo kém chính xác hơn.", "Analysis works, measurements are less accurate.")
+                        : tr("Chưa đo được tốc độ và điểm rơi. Vào Phân tích để tự đánh dấu sân.", "Speed and landing spots are unavailable. Open Analysis to mark the court.")))
+                        .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 4)
+                }
                 if !session.hasVideo {
                     Button("Thiếu video, bấm để chọn lại") { showsRelink = true }.padding(8)
                 }
@@ -70,12 +89,12 @@ struct SessionView: View {
                     .pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8)
                 switch tab {
                 case .rallies:
-                    RallyList(session: session, model: model, busy: progress != nil,
-                              detect: { detect(session) }, export: { export(session, [$0], name: $1, toPhotos: $2) },
+                    RallyList(session: session, model: model, busy: progress != nil || queue.isWorking(on: id),
+                              detect: { queue.add(id, restart: true) }, export: { export(session, [$0], name: $1, toPhotos: $2) },
                               highlights: { highlights(session) })
                 case .analysis:
-                    AnalysisView(session: session, model: model, busy: progress != nil,
-                                 calibrate: { showsCalibration = true }, analyze: { analyze(session) })
+                    AnalysisView(session: session, model: model, busy: progress != nil || queue.isWorking(on: id),
+                                 calibrate: { showsCalibration = true }, analyze: { queue.add(id) })
                 case .summary:
                     SessionSummary(session: session)
                 }
@@ -96,43 +115,6 @@ struct SessionView: View {
     }
 
     private func report(_ value: Double) { if progress != nil { progress?.value = value } }
-
-    private func detect(_ s: Session) {
-        start("Đang nghe tiếng bóng để cắt pha") {
-            let job = Task.detached {
-                try await RallyDetector.detect(url: s.videoURL, duration: s.duration, threshold: s.threshold, keepSingleHits: s.keepSingleHits) { v in
-                    Task { @MainActor in report(v) }
-                }
-            }
-            do {
-                let found = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
-                store.update(id) { $0.rallies = found; $0.analysis = [:]; $0.players = []; $0.detectionDone = true }
-                if found.isEmpty { message = "Không nghe thấy pha nào. Thử kéo độ nhạy lên rồi cắt lại." }
-            } catch AppError.noAudio {
-                store.update(id) { $0.detectionDone = true }
-                throw AppError.noAudio
-            }
-        }
-    }
-
-    private func analyze(_ s: Session) {
-        let todo = s.rallies.filter { s.analysis[$0.id] == nil }
-        start("Đang phân tích \(todo.count) pha") {
-            for (i, rally) in todo.enumerated() {
-                let now = store.session(id) ?? s
-                let job = Task.detached { () -> (RallyAnalysis, [Player]) in
-                    var players = now.players
-                    let result = try await RallyAnalyzer(session: now).analyze(rally, players: &players) { v in
-                        Task { @MainActor in report((Double(i) + v) / Double(todo.count)) }
-                    }
-                    return (result, players)
-                }
-                let (result, players) = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
-                // Lưu sau từng pha để dừng giữa chừng không mất công.
-                store.update(id) { $0.analysis[rally.id] = result; $0.players = players }
-            }
-        }
-    }
 
     private func export(_ s: Session, _ rallies: [Rally], name: String, toPhotos: Bool) {
         start("Đang xuất video") {

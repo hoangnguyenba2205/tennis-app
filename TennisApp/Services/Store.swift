@@ -24,6 +24,10 @@ struct Session: Identifiable, Codable, Hashable {
     var calibration: CourtCalibration?
     var analysis: [UUID: RallyAnalysis] = [:]
     var players: [Player] = []
+    /// Góc máy lúc quay hoặc lúc nhập. nil: buổi cũ, chưa kiểm tra.
+    var framing: FramingAdvice?
+    /// Còn việc xử lý dở, sẽ làm tiếp khi mở app.
+    var needsWork: Bool?
 
     var videoURL: URL { Store.videoFolder.appendingPathComponent(videoFile) }
     var hasVideo: Bool { FileManager.default.fileExists(atPath: videoURL.path) }
@@ -47,6 +51,7 @@ final class Store {
 
     nonisolated static let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     nonisolated static var videoFolder: URL { documents.appendingPathComponent("Videos", isDirectory: true) }
+    nonisolated static let recordingPrefix = "quay-"
     private static var dataFile: URL { documents.appendingPathComponent("data.json") }
 
     init() {
@@ -78,6 +83,17 @@ final class Store {
         matches = (matches + newMatches).sorted { $0.startedAt > $1.startedAt }
         save()
         return newSessions.count + newMatches.count
+    }
+
+    /// Video đang quay dở khi app bị tắt ngang: đưa vào danh sách thay vì để mất.
+    func recoverRecordings() async {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.videoFolder.path)) ?? []
+        for name in files where name.hasPrefix(Self.recordingPrefix) && !sessions.contains(where: { $0.videoFile == name }) {
+            let made = (try? FileManager.default.attributesOfItem(atPath: Self.videoFolder.appendingPathComponent(name).path))?[.creationDate] as? Date
+            guard var s = try? await VideoImport.session(fileName: name, date: made, removesBadFile: false), s.duration > 3 else { continue }
+            s.needsWork = true
+            add(s)
+        }
     }
 
     func session(_ id: UUID) -> Session? { sessions.first { $0.id == id } }

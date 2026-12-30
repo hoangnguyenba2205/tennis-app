@@ -13,6 +13,8 @@ struct JSONFile: FileDocument {
 
 struct SessionsView: View {
     @Environment(Store.self) private var store
+    @Environment(WorkQueue.self) private var work
+    @State private var showsRecorder = false
     @State private var picked: PhotosPickerItem?
     @State private var showsFiles = false
     @State private var isImporting = false
@@ -33,7 +35,7 @@ struct SessionsView: View {
             .overlay {
                 if store.sessions.isEmpty, !isImporting {
                     ContentUnavailableView("Chưa có buổi tập nào", systemImage: "video.badge.plus",
-                                           description: Text("Quay bằng ứng dụng Camera ở 1080p 60 hình/giây, máy đặt cố định sau vạch cuối sân, càng cao càng tốt. Sau đó bấm dấu cộng để nhập video."))
+                                           description: Text("Đặt máy cố định sau vạch cuối sân, càng cao càng tốt, rồi bấm Quay buổi mới. Có video sẵn thì bấm dấu cộng để nhập."))
                 }
             }
             .overlay {
@@ -41,6 +43,18 @@ struct SessionsView: View {
                     ProgressView("Đang chép video...").padding(24).background(.regularMaterial, in: .rect(cornerRadius: 12))
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                Button { showsRecorder = true } label: {
+                    Label(tr("Quay buổi mới", "Record a session"), systemImage: "video.fill").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.borderedProminent).padding(.horizontal).padding(.bottom, 8)
+            }
+            .fullScreenCover(isPresented: $showsRecorder) { RecordView { add($0) } }
+            #if DEBUG
+            .fullScreenCover(isPresented: .constant(Demo.tab.hasPrefix("rec"))) {
+                RecordView(onSaved: { _ in }, sample: Demo.tab == "rec1" ? .framing : Demo.tab == "rec2" ? .bad : .recording)
+            }
+            #endif
             .navigationTitle("Buổi tập")
             .navigationDestination(for: UUID.self) { id in
                 if let session = store.session(id) { SessionView(session: session) }
@@ -64,18 +78,18 @@ struct SessionsView: View {
             .disabled(isImporting)
         }
         #if DEBUG
-        .task { if let id = await Demo.run(store) { path = [id] } }
+        .task { if let id = await Demo.run(store, work) { path = [id] } }
         #endif
         .onChange(of: picked) { _, item in
             guard let item else { return }
             picked = nil
             run {
                 guard let video = try await item.loadTransferable(type: PickedVideo.self) else { throw AppError.noVideo }
-                store.add(try await VideoImport.session(fileName: video.fileName))
+                add(try await VideoImport.session(fileName: video.fileName))
             }
         }
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.movie]) { result in
-            run { store.add(try await VideoImport.session(fileName: try await SessionsView.copy(result.get()))) }
+            run { add(try await VideoImport.session(fileName: try await SessionsView.copy(result.get()))) }
         }
         // Mỗi view chỉ nhận một fileImporter, nên cái thứ hai nằm ở nền.
         .background {
@@ -94,11 +108,17 @@ struct SessionsView: View {
         }
         .confirmationDialog("Xoá buổi này và video trong app? Video gốc trong Ảnh không bị ảnh hưởng.",
                             isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } }), titleVisibility: .visible) {
-            Button("Xoá", role: .destructive) { if let s = toDelete { store.delete(s) } }
+            Button("Xoá", role: .destructive) { if let s = toDelete { work.cancel(s.id); store.delete(s) } }
         }
         .alert("Thông báo", isPresented: Binding(get: { message != nil || store.errorText != nil },
                                                  set: { if !$0 { message = nil; store.errorText = nil } })) {
         } message: { Text(message ?? store.errorText ?? "") }
+    }
+
+    private func add(_ session: Session) {
+        store.add(session)
+        work.add(session.id)
+        path = [session.id]
     }
 
     private func row(_ s: Session) -> some View {
@@ -106,6 +126,11 @@ struct SessionsView: View {
             Text(s.title).font(.headline)
             Text(s.detectionDone ? "\(s.rallies.count) pha, dài \(s.duration.clock)" : "Chưa cắt pha, dài \(s.duration.clock)")
                 .font(.subheadline).foregroundStyle(.secondary)
+            if let now = work.status, now.session == s.id {
+                ProgressView(value: now.fraction) { Text("\(now.title). \(now.remainingText)").font(.caption) }
+            } else if s.needsWork == true, s.hasVideo {
+                Text(tr("Đang chờ xử lý", "Waiting")).font(.caption).foregroundStyle(.secondary)
+            }
             if !s.hasVideo { Text("Thiếu video").font(.caption).foregroundStyle(.orange) }
         }
     }

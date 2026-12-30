@@ -94,14 +94,14 @@ struct AnalysisView: View {
         HStack {
             Button { model.seek(swing.time); model.pause() } label: {
                 VStack(alignment: .leading) {
-                    Text("\(swing.time.clock)  \(swing.kind.title)")
+                    Text("\(swing.time.clock)  \(swing.title)")
                     if !swing.issues.isEmpty { Text(swing.issues.map(\.title).joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
                 }
             }.tint(.primary)
             Spacer()
             Menu {
                 Section("Loại cú") {
-                    ForEach(StrokeKind.allCases, id: \.self) { kind in Button(kind.title) { change(swing) { $0.kind = kind } } }
+                    ForEach(StrokeKind.allCases, id: \.self) { kind in Button(kind.title) { change(swing) { $0.set(kind, nil) } } }
                 }
                 if session.players.count > 1 {
                     Section("Người đánh") {

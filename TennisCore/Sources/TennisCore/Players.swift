@@ -57,7 +57,7 @@ public enum PlayerFinder {
                    distance(known.shirt, shirt) < sameShirt || players.count >= 4 {
                     swing.player = known.id
                 } else {
-                    let player = Player(name: "Người \(players.count + 1)", shirt: shirt)
+                    let player = Player(name: tr("Người \(players.count + 1)", "Player \(players.count + 1)"), shirt: shirt)
                     players.append(player)
                     swing.player = player.id
                 }
@@ -108,6 +108,11 @@ public struct SessionStats: Codable, Hashable, Sendable {
     public var issueRate: Double?
     public var shortRate: Double?
     public var topSpeed: Double?
+    /// Số cú của người chơi phía gần máy (hoặc số tiếng bóng khi chưa phân tích).
+    public var strokeCount: Int
+    /// Phần bóng rơi trong 3 m cuối sân, 0...1.
+    public var deepRate: Double?
+    public var averageSpeed: Double?
 
     public init(rallies: [Rally], swings: [Swing], shots: [Shot]) {
         rallyCount = rallies.count
@@ -119,5 +124,9 @@ public struct SessionStats: Codable, Hashable, Sendable {
         let mine = shots.filter { $0.awayFromCamera == true && $0.depthClass != nil }
         shortRate = mine.count < 5 ? nil : Double(mine.filter { $0.depthClass == .short }.count) / Double(mine.count)
         topSpeed = shots.compactMap(\.speed).max()
+        strokeCount = swings.isEmpty ? rallies.map(\.hits.count).reduce(0, +) : swings.count
+        deepRate = mine.count < 5 ? nil : Double(mine.filter { $0.depthClass == .deep }.count) / Double(mine.count)
+        let speeds = shots.filter { $0.awayFromCamera == true }.compactMap(\.speed)
+        averageSpeed = speeds.count < 3 ? nil : speeds.reduce(0, +) / Double(speeds.count)
     }
 }

@@ -6,7 +6,31 @@ import TennisCore
 //   ffmpeg -i tran.mp4 -vn -ac 1 -ar 16000 -f f32le - | swift run -c release rallycut
 // Dò bóng trong một đoạn (1920x1080, 60 hình/giây; thêm 8 số là toạ độ 4 điểm serviceToBaseline nếu có):
 //   ffmpeg -ss 10 -t 8 -i tran.mp4 -vf scale=1920:1080,format=gray -f rawvideo - | swift run -c release rallycut ball 1920 1080 60
+// Tìm sân trong từng khung hình xám nối tiếp nhau (hai số cuối: khoảng tiêu cự / chiều rộng, có thể bỏ):
+//   ffmpeg -i tran.mp4 -vf fps=1/60,format=gray -f rawvideo - | swift run -c release rallycut court 1920 1080
 let args = CommandLine.arguments
+if args.count >= 4, args[1] == "court", let w = Int(args[2]), let h = Int(args[3]) {
+    var n = 0
+    while true {
+        let data = FileHandle.standardInput.readData(ofLength: w * h)
+        if data.count < w * h { break }
+        let began = Date()
+        let found = data.withUnsafeBytes { raw -> CourtDetector.Result? in
+            let p = raw.bindMemory(to: UInt8.self).baseAddress!
+            if args.count >= 6, let lo = Double(args[4]), let hi = Double(args[5]) {
+                return CourtDetector().detect(luma: p, stride: w, width: w, height: h, focalRange: lo...hi)
+            }
+            return CourtDetector().detect(luma: p, stride: w, width: w, height: h)
+        }
+        let ms = Int(Date().timeIntervalSince(began) * 1000)
+        if let r = found {
+            let pts = r.calibration.imagePoints.map { String(format: "%.1f %.1f", $0.x, $0.y) }.joined(separator: " ")
+            print(n, FramingAdvice.check(r), String(format: "%.2f cao %.1f lui %.1f f %.2f", r.match, r.camera.position.z, -r.camera.position.y, r.camera.focalLength / Double(w)), "\(ms)ms", pts, separator: " | ")
+        } else { print(n, "khong thay", "\(ms)ms", separator: " | ") }
+        n += 1
+    }
+    exit(0)
+}
 if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]), let fps = Double(args[4]) {
     var tracker = BallTracker(width: w, height: h)
     var n = 0, spent = 0.0

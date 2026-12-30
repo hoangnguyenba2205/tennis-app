@@ -2,8 +2,16 @@ import SwiftUI
 
 @main
 struct TennisApp: App {
-    @State private var store = Store()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var store: Store
+    @State private var work: WorkQueue
     @State private var tab = 0
+
+    init() {
+        let store = Store()
+        _store = State(initialValue: store)
+        _work = State(initialValue: WorkQueue(store: store))
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +21,11 @@ struct TennisApp: App {
                 TrendsView().tabItem { Label("Tiến bộ", systemImage: "chart.line.uptrend.xyaxis") }.tag(2)
             }
             .environment(store)
+            .environment(work)
+            .task {
+                await store.recoverRecordings()
+                work.resume()
+            }
             .tint(Color(red: 0.05, green: 0.52, blue: 0.36))
             #if DEBUG
             .onAppear {

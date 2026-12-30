@@ -18,15 +18,43 @@ public struct PoseFrame: Sendable {
     }
 }
 
+/// Cấp một: nhóm cú. Máy tự nhận ở cấp này.
 public enum StrokeKind: String, Codable, CaseIterable, Sendable {
-    case serve, forehand, backhand, volley, smash
+    case forehand, backhand, volley, serve, special
     public var title: String {
         switch self {
-        case .serve: return "Giao bóng"
-        case .forehand: return "Thuận tay"
-        case .backhand: return "Trái tay"
-        case .volley: return "Vô lê"
-        case .smash: return "Đập bóng"
+        case .forehand: return tr("Thuận tay", "Forehand")
+        case .backhand: return tr("Trái tay", "Backhand")
+        case .volley: return tr("Vô lê", "Volley")
+        case .serve: return tr("Giao bóng", "Serve")
+        case .special: return tr("Cú đặc biệt", "Special")
+        }
+    }
+    public var details: [StrokeDetail] {
+        switch self {
+        case .forehand, .backhand: return [.topspin, .flat, .slice]
+        case .volley: return [.forehandVolley, .backhandVolley]
+        case .serve: return [.flat, .slice, .kick]
+        case .special: return [.serveReturn, .lob, .smash, .dropShot]
+        }
+    }
+}
+
+/// Cấp hai. Bản này phần lớn do người dùng chọn tay.
+public enum StrokeDetail: String, Codable, CaseIterable, Sendable {
+    case topspin, flat, slice, kick, forehandVolley, backhandVolley, serveReturn, lob, smash, dropShot
+    public var title: String {
+        switch self {
+        case .topspin: return "Topspin"
+        case .flat: return "Flat"
+        case .slice: return "Slice"
+        case .kick: return "Kick"
+        case .forehandVolley: return tr("Vô lê thuận", "Forehand volley")
+        case .backhandVolley: return tr("Vô lê trái", "Backhand volley")
+        case .serveReturn: return tr("Trả giao bóng", "Return")
+        case .lob: return "Lob"
+        case .smash: return "Smash"
+        case .dropShot: return tr("Bỏ nhỏ", "Drop shot")
         }
     }
 }
@@ -36,23 +64,23 @@ public enum SwingIssue: String, Codable, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .straightKnees: return "Gối còn thẳng khi đánh"
-        case .crampedElbow: return "Tay co, bóng sát người"
-        case .lowContact: return "Điểm chạm bóng thấp"
-        case .highContact: return "Điểm chạm bóng cao hơn vai"
-        case .shortFollowThrough: return "Vung theo ngắn"
-        case .serveNotExtended: return "Cú trên đầu chưa vươn hết tay"
+        case .straightKnees: return tr("Gối còn thẳng khi đánh", "Knees too straight")
+        case .crampedElbow: return tr("Tay co, bóng sát người", "Arm cramped, ball too close")
+        case .lowContact: return tr("Điểm chạm bóng thấp", "Low contact point")
+        case .highContact: return tr("Điểm chạm bóng cao hơn vai", "Contact above the shoulder")
+        case .shortFollowThrough: return tr("Vung theo ngắn", "Short follow-through")
+        case .serveNotExtended: return tr("Cú trên đầu chưa vươn hết tay", "Overhead not fully extended")
         }
     }
 
     public var advice: String {
         switch self {
-        case .straightKnees: return "Hạ thấp người trước khi bóng nảy, đẩy từ chân lên khi vung vợt."
-        case .crampedElbow: return "Giữ khoảng cách với bóng bằng bước nhỏ, đánh khi bóng ở trước người."
-        case .lowContact: return "Vào bóng sớm hơn, đừng đợi bóng rơi xuống dưới hông."
-        case .highContact: return "Lùi lại sớm hoặc đánh lúc bóng đang lên, để bóng ở khoảng hông tới ngực."
-        case .shortFollowThrough: return "Sau khi chạm bóng, vung tiếp cho tới khi tay cầm vợt lên ngang vai."
-        case .serveNotExtended: return "Tung bóng cao hơn một chút và chạm bóng ở điểm cao nhất với tới."
+        case .straightKnees: return tr("Hạ thấp người trước khi bóng nảy, đẩy từ chân lên khi vung vợt.", "Bend before the ball bounces, then push up from the legs as you swing.")
+        case .crampedElbow: return tr("Giữ khoảng cách với bóng bằng bước nhỏ, đánh khi bóng ở trước người.", "Use small steps to keep your distance and hit the ball in front of you.")
+        case .lowContact: return tr("Vào bóng sớm hơn, đừng đợi bóng rơi xuống dưới hông.", "Move in earlier. Do not let the ball drop below your hip.")
+        case .highContact: return tr("Lùi lại sớm hoặc đánh lúc bóng đang lên, để bóng ở khoảng hông tới ngực.", "Back up early or hit on the rise so contact is between hip and chest.")
+        case .shortFollowThrough: return tr("Sau khi chạm bóng, vung tiếp cho tới khi tay cầm vợt lên ngang vai.", "After contact, keep swinging until your hitting hand reaches shoulder height.")
+        case .serveNotExtended: return tr("Tung bóng cao hơn một chút và chạm bóng ở điểm cao nhất với tới.", "Toss a little higher and hit at your highest reach.")
         }
     }
 }
@@ -60,7 +88,11 @@ public enum SwingIssue: String, Codable, CaseIterable, Sendable {
 public struct Swing: Codable, Hashable, Sendable {
     public var time: Double
     public var kind: StrokeKind
-    public var isOverhead: Bool { kind == .serve || kind == .smash }
+    public var detail: StrokeDetail?
+    /// Người dùng đã sửa hoặc xác nhận.
+    public var isEdited: Bool?
+    public var isOverhead: Bool { kind == .serve || detail == .smash }
+    public var title: String { detail.map { kind == .special || kind == .volley ? $0.title : "\(kind.title) \($0.title.lowercased())" } ?? kind.title }
     /// Chiều dài thân người mỗi giây.
     public var wristSpeed: Double = 0
     public var shirt: [Double]?
@@ -71,6 +103,39 @@ public struct Swing: Codable, Hashable, Sendable {
     /// 0 = ngang hông, 1 = ngang vai.
     public var contactHeight: Double
     public var issues: [SwingIssue]
+
+    public mutating func set(_ kind: StrokeKind, _ detail: StrokeDetail?) {
+        self.kind = kind
+        self.detail = detail
+        isEdited = true
+    }
+}
+
+extension Swing {
+    /// Bản 0.1 lưu "smash" ở cấp một.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = try c.decode(String.self, forKey: .kind)
+        let old = raw == "smash"
+        self.init(time: try c.decode(Double.self, forKey: .time),
+                  kind: old ? .special : StrokeKind(rawValue: raw) ?? .special,
+                  detail: old ? .smash : try c.decodeIfPresent(StrokeDetail.self, forKey: .detail),
+                  isEdited: try c.decodeIfPresent(Bool.self, forKey: .isEdited),
+                  wristSpeed: try c.decodeIfPresent(Double.self, forKey: .wristSpeed) ?? 0,
+                  shirt: try c.decodeIfPresent([Double].self, forKey: .shirt),
+                  player: try c.decodeIfPresent(UUID.self, forKey: .player),
+                  kneeAngle: try c.decodeIfPresent(Double.self, forKey: .kneeAngle),
+                  elbowAngle: try c.decodeIfPresent(Double.self, forKey: .elbowAngle),
+                  contactHeight: try c.decode(Double.self, forKey: .contactHeight),
+                  issues: try c.decode([SwingIssue].self, forKey: .issues))
+    }
+}
+
+extension Swing {
+    /// Cú thêm bằng tay.
+    public static func manual(time: Double, kind: StrokeKind, detail: StrokeDetail?) -> Swing {
+        Swing(time: time, kind: kind, detail: detail, isEdited: true, contactHeight: 0.5, issues: [])
+    }
 }
 
 /// Phân tích tư thế người đứng gần máy quay theo luật cố định.
@@ -128,17 +193,20 @@ public struct SwingAnalyzer: Sendable {
             // Máy quay ở phía sau nên bên phải ảnh cũng là bên phải người chơi.
             let onRight = hand.x > body.centreX
             let kind: StrokeKind
+            var detail: StrokeDetail?
             if overhead {
-                kind = hit == hits.first ? .serve : .smash
+                kind = hit == hits.first ? .serve : .special
+                if kind == .special { detail = .smash }
             } else if let camera, let feet = feet(contact), let spot = camera.ground(feet),
                       spot.y < Court.netY, spot.y > Court.netY - 5 {
                 kind = .volley
+                detail = onRight == rightHanded ? .forehandVolley : .backhandVolley
             } else {
                 kind = onRight == rightHanded ? .forehand : .backhand
             }
             // Vô lê vốn vung ngắn, không tính là lỗi.
             if kind == .volley { issues.removeAll { $0 == .shortFollowThrough || $0 == .highContact } }
-            swings.append(Swing(time: hit, kind: kind, wristSpeed: speed, shirt: contact.shirt, kneeAngle: knees.min(), elbowAngle: arm,
+            swings.append(Swing(time: hit, kind: kind, detail: detail, wristSpeed: speed, shirt: contact.shirt, kneeAngle: knees.min(), elbowAngle: arm,
                                 contactHeight: height, issues: issues))
         }
         return swings
@@ -205,12 +273,12 @@ public enum Report {
         // Chỉ xét bóng của người đứng gần máy quay.
         let mine = shots.filter { $0.awayFromCamera == true }
         let deep = mine.filter { $0.depthClass != nil }
-        add("short", "Bóng rơi ngắn", "Nhắm cao hơn lưới khoảng 1 m và vung hết đà để bóng vào sâu.",
+        add("short", tr("Bóng rơi ngắn", "Ball landing short"), tr("Nhắm cao hơn lưới khoảng 1 m và vung hết đà để bóng vào sâu.", "Aim about 1 m above the net and finish the swing to hit deeper."),
             deep.filter { $0.depthClass == .short }.map(\.start), of: deep.count)
-        add("out", "Bóng ra ngoài cuối sân", "Thêm xoáy lên hoặc giảm lực, giữ cùng quỹ đạo.",
+        add("out", tr("Bóng ra ngoài cuối sân", "Ball going long"), tr("Thêm xoáy lên hoặc giảm lực, giữ cùng quỹ đạo.", "Add topspin or take some pace off, keeping the same path."),
             deep.filter { $0.depthClass == .out }.map(\.start), of: deep.count)
         let net = mine.filter { $0.heightClass != nil }
-        add("low", "Bóng đi sát lưới", "Mở mặt vợt thêm một chút và đánh từ dưới lên.",
+        add("low", tr("Bóng đi sát lưới", "Ball too close to the net"), tr("Mở mặt vợt thêm một chút và đánh từ dưới lên.", "Open the racket face a little and swing low to high."),
             net.filter { $0.heightClass == .low }.map(\.start), of: net.count)
         return result.sorted { Double($0.count) / Double($0.total) > Double($1.count) / Double($1.total) }
     }

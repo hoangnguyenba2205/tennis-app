@@ -346,4 +346,88 @@ final class CoreTests: XCTestCase {
         n.point(to: .a)
         XCTAssertEqual(n.state.totalPoints, 58, "trận xong thì không nhận thêm điểm")
     }
+
+    // MARK: Tìm sân
+
+    /// Vẽ sân giả: nền nhiễu, vạch trắng dày 5 cm, vài mảng sáng và người.
+    func courtFrame(pos: Vec3, pitch: Double, yaw: Double, roll: Double = 0, focal: Double = 1450, doubles: Bool,
+                    rng: inout Rng) -> (luma: [UInt8], at: (Vec3) -> Point2?) {
+        let w = 1920, h = 1080
+        let a = pitch * .pi / 180, b = yaw * .pi / 180, r = roll * .pi / 180
+        func at(_ p: Vec3) -> Point2? {
+            let d = p - pos
+            let x1 = d.x * cos(b) - d.y * sin(b), y1 = d.x * sin(b) + d.y * cos(b)
+            let zc = y1 * cos(a) - d.z * sin(a), yc = -(d.z * cos(a) + y1 * sin(a))
+            guard zc > 0.3 else { return nil }
+            let u = focal * x1 / zc, v = focal * yc / zc
+            return Point2(960 + u * cos(r) - v * sin(r), 540 + u * sin(r) + v * cos(r))
+        }
+        var img = [UInt8](repeating: 0, count: w * h)
+        for i in img.indices { img[i] = UInt8(95 + Int.random(in: -10...10, using: &rng)) }
+        func box(_ x: Int, _ y: Int, _ bw: Int, _ bh: Int, _ v: UInt8) {
+            for yy in max(0, y)..<max(0, min(h, y + bh)) { for xx in max(0, x)..<max(0, min(w, x + bw)) { img[yy * w + xx] = v } }
+        }
+        func line(_ p: Vec3, _ q: Vec3, _ width: Double) {
+            for i in 0...6000 {
+                let t = Double(i) / 6000
+                let m = Vec3(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, p.z + (q.z - p.z) * t)
+                guard let c = at(m) else { continue }
+                let r = max(0.8, focal * width / 2 / max(1, (m - pos).length))
+                for yy in Int(c.y - r)...Int(c.y + r) { for xx in Int(c.x - r)...Int(c.x + r) where xx >= 0 && yy >= 0 && xx < w && yy < h {
+                    img[yy * w + xx] = 215
+                } }
+            }
+        }
+        // Hàng rào phía sau: sọc sáng đứng và ngang.
+        for x in stride(from: 30, to: w, by: 90) { box(x, 0, 3, 300, 150) }
+        for y in [60, 180] { box(0, y, w, 4, 150) }
+        let s = Court.singlesHalf, d = Court.doublesHalf, L = Court.length, n = Court.netY - 6.4, f = Court.netY + 6.4
+        let out = doubles ? d : s
+        for x in doubles ? [-d, -s, s, d] : [-s, s] { line(Vec3(x, 0, 0), Vec3(x, L, 0), 0.05) }
+        for y in [0, L] { line(Vec3(-out, y, 0), Vec3(out, y, 0), 0.08) }
+        for y in [n, f] { line(Vec3(-s, y, 0), Vec3(s, y, 0), 0.05) }
+        line(Vec3(0, n, 0), Vec3(0, f, 0), 0.05)
+        line(Vec3(-6, Court.netY, 0.95), Vec3(6, Court.netY, 0.95), 0.06)
+        if let p = at(Vec3(-2, 1, 1.7)) { box(Int(p.x) - 60, Int(p.y), 120, 420, 60) }
+        return (img, at)
+    }
+
+    func testFindsCourt() throws {
+        var rng = Rng(s: 5), found = 0, errors: [Double] = [], total = 0
+        for i in 0..<40 {
+            let pos = Vec3(.random(in: -1.5...1.5, using: &rng), .random(in: -8 ... -3, using: &rng), .random(in: 1.5...4, using: &rng))
+            let shot = courtFrame(pos: pos, pitch: 4 + pos.z * 1.8, yaw: .random(in: -5...5, using: &rng), roll: .random(in: -2...2, using: &rng),
+                                  doubles: i % 2 == 0, rng: &rng)
+            total += 1
+            let began = Date()
+            guard let r = CourtDetector().detect(luma: shot.luma, stride: 1920, width: 1920, height: 1080) else { print("SAN \(i) \(pos) khong thay"); continue }
+            let truth = CalibrationPreset.serviceToBaseline.worldPoints.map { shot.at(Vec3($0.x, $0.y, 0))! }
+            let e = zip(truth, r.calibration.imagePoints).map { $0.distance(to: $1) }.max()!
+            print("SAN \(i) doi=\(i % 2 == 0) lech \(String(format: "%.1f", e)) px, khop \(String(format: "%.2f", r.match)), \(FramingAdvice.check(r)), \(String(format: "%.0f", Date().timeIntervalSince(began) * 1000)) ms")
+            if e > 10 { print("   that", truth.map { "\(Int($0.x)),\(Int($0.y))" }, "may", r.calibration.imagePoints.map { "\(Int($0.x)),\(Int($0.y))" }, pos, r.camera.position, r.camera.focalLength) }
+            if e < 12 { found += 1; errors.append(e) }
+        }
+        XCTAssertGreaterThanOrEqual(found, total - 2)
+    }
+
+    func testNoCourtInNoise() {
+        var rng = Rng(s: 3)
+        var img = [UInt8](repeating: 90, count: 1920 * 1080)
+        for i in img.indices { img[i] = UInt8.random(in: 80...100, using: &rng) }
+        XCTAssertNil(CourtDetector().detect(luma: img, stride: 1920, width: 1920, height: 1080))
+        // Chỉ có hàng rào kẻ ô.
+        for x in stride(from: 20, to: 1900, by: 70) { for y in 0..<1080 { for k in 0..<4 { img[y * 1920 + x + k] = 200 } } }
+        for y in stride(from: 20, to: 1060, by: 70) { for x in 0..<1920 { for k in 0..<4 { img[(y + k) * 1920 + x] = 200 } } }
+        XCTAssertNil(CourtDetector().detect(luma: img, stride: 1920, width: 1920, height: 1080))
+    }
+
+    func testReadsVersion01Strokes() throws {
+        let old = #"{"time":3,"kind":"smash","wristSpeed":7,"contactHeight":1.6,"issues":["serveNotExtended"]}"#
+        let s = try JSONDecoder().decode(Swing.self, from: Data(old.utf8))
+        XCTAssertEqual(s.kind, .special)
+        XCTAssertEqual(s.detail, .smash)
+        XCTAssertNil(s.isEdited)
+        let again = try JSONDecoder().decode(Swing.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(again, s)
+    }
 }
