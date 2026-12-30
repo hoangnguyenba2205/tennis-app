@@ -62,7 +62,7 @@ final class WorkQueue {
         if restart, isWorking(on: id) { task?.cancel(); task = nil; status = nil }
         errors[id] = nil
         store.update(id) {
-            if restart { $0.detectionDone = false; $0.rallies = []; $0.analysis = [:]; $0.players = [] }
+            if restart { $0.detectionDone = false; $0.sight = nil; $0.rallies = []; $0.analysis = [:]; $0.players = [] }
             $0.needsWork = true
         }
         askToNotify()
@@ -108,28 +108,24 @@ final class WorkQueue {
     private func process(_ id: UUID) async throws {
         guard let s = store.session(id) else { return }
         if !s.detectionDone {
-            enter(.rallies, at: 0)
-            let input = s
-            var found: [Rally] = []
-            do {
-                found = try await retrying { report in
-                    try await RallyDetector.detect(url: input.videoURL, duration: input.duration, threshold: input.threshold,
-                                                   keepSingleHits: input.keepSingleHits, progress: report)
-                } progress: { [weak self] v in self?.report(v * 0.1) }
-            } catch AppError.noAudio {}
-            // Không nghe được pha nào (bị lồng nhạc, tắt micro): biết sân trước rồi tìm pha bằng hình.
-            let bySight = found.isEmpty
-            if bySight {
-                try await findCourt(id)
-                enter(.sight, at: 0.12)
-                let ready = store.session(id) ?? s
-                found = try await retrying { report in try await RallyAnalyzer.scan(ready, progress: report) }
-                    progress: { [weak self] v in self?.report(0.12 + v * 0.4) }
+            if s.sight == nil {
+                enter(.rallies, at: 0)
+                var byEar: [Rally] = [], hits: [Hit] = []
+                do {
+                    (byEar, hits) = try await retrying { report in
+                        try await RallyDetector.detect(url: s.videoURL, duration: s.duration, threshold: s.threshold,
+                                                       keepSingleHits: s.keepSingleHits, progress: report)
+                    } progress: { [weak self] v in self?.report(v * 0.1) }
+                } catch AppError.noAudio {}
+                // Không nghe được pha nào (bị lồng nhạc, tắt micro) thì xem hết video.
+                let parts = RallyRefiner.parts(around: byEar.isEmpty ? [] : hits, duration: s.duration)
+                store.update(id) { $0.sight = SightProgress(byEar: byEar, hits: byEar.isEmpty ? [] : hits, parts: parts) }
             }
-            store.update(id) { $0.rallies = found; $0.analysis = [:]; $0.players = []; $0.detectionDone = true; $0.cutBySight = bySight ? true : nil }
+            try await findCourt(id)
+            try await lookForBall(id)
         }
         try await findCourt(id)
-        let base = store.session(id)?.cutBySight == true ? 0.52 : 0.12
+        let base = 0.5
         enter(.analysis, at: base)
         let all = max(0.1, (store.session(id)?.rallies ?? []).map(\.duration).reduce(0, +))
         while let now = store.session(id), let rally = now.rallies.first(where: { now.analysis[$0.id] == nil }) {
@@ -137,7 +133,8 @@ final class WorkQueue {
             let (result, players) = try await retrying { report in
                 var players = now.players
                 let analyzer = RallyAnalyzer(session: now)
-                let result = try await analyzer.analyze(rally, players: &players, progress: report)
+                let known = now.sight?.shots.filter { $0.start >= rally.start && $0.start < rally.end }
+                let result = try await analyzer.analyze(rally, known: known, players: &players, progress: report)
                 if analyzer.posesFailed, await UIApplication.shared.applicationState == .background { throw Paused() }
                 return (result, players)
             } progress: { [weak self] v in self?.report(base + (1 - base) * (done + v * rally.duration) / all) }
@@ -147,6 +144,31 @@ final class WorkQueue {
                 s.analysis[rally.id] = result
                 s.players = players
             }
+        }
+        store.update(id) { $0.sight = nil }
+    }
+
+    /// Dò bóng ở các đoạn có tiếng rồi mới chốt mép từng pha. Lưu sau mỗi đoạn.
+    private func lookForBall(_ id: UUID) async throws {
+        enter(.sight, at: 0.12)
+        while let now = store.session(id), let sight = now.sight, sight.done < sight.parts.count {
+            let part = sight.parts[sight.done]
+            let length = { (r: ClosedRange<Double>) in r.upperBound - r.lowerBound }
+            let all = max(1, sight.parts.map(length).reduce(0, +)), before = sight.parts.prefix(sight.done).map(length).reduce(0, +)
+            let found = try await retrying { report in try await RallyAnalyzer.scan(now, part, progress: report) }
+                progress: { [weak self] v in self?.report(0.12 + 0.38 * (before + v * length(part)) / all) }
+            store.update(id) { $0.sight?.shots += found; $0.sight?.done += 1 }
+        }
+        store.update(id) { s in
+            guard let sight = s.sight else { return }
+            var found = RallyRefiner(keepSingleHits: s.keepSingleHits).refine(shots: sight.shots, hits: sight.hits, duration: s.duration)
+            // Hình gần như không thấy bóng (máy quá xa, quá tối): tin tiếng hơn.
+            if found.count * 4 < sight.byEar.count { found = sight.byEar }
+            s.rallies = found
+            s.analysis = [:]
+            s.players = []
+            s.detectionDone = true
+            s.cutBySight = sight.byEar.isEmpty ? true : nil
         }
     }
 
@@ -283,7 +305,7 @@ extension WorkQueue.Status {
         switch step {
         case .rallies: return tr("Đang nghe tiếng bóng để cắt pha", "Listening for hits to cut rallies")
         case .court: return tr("Đang tìm sân trong hình", "Finding the court")
-        case .sight: return tr("Không nghe thấy tiếng bóng, đang tìm pha theo hình", "No ball sound, finding rallies from the picture")
+        case .sight: return tr("Đang dò bóng để cắt đúng từng pha", "Following the ball to cut each rally")
         case .analysis: return tr("Đang xem từng pha", "Analysing rallies")
         }
     }

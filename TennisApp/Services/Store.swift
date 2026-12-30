@@ -7,6 +7,17 @@ struct RallyAnalysis: Codable, Hashable {
     var swings: [Swing]
 }
 
+/// Phần xem hình để cắt pha đang làm dở. Lưu lại để tắt app giữa chừng vẫn làm tiếp được.
+struct SightProgress: Codable, Hashable {
+    /// Pha cắt chỉ theo tiếng, dùng khi hình không thấy bóng.
+    var byEar: [Rally]
+    var hits: [Hit]
+    /// Các đoạn video cần xem và số đoạn đã xem xong.
+    var parts: [ClosedRange<Double>]
+    var done = 0
+    var shots: [Shot] = []
+}
+
 struct Session: Identifiable, Codable, Hashable {
     var id = UUID()
     var title: String
@@ -28,6 +39,8 @@ struct Session: Identifiable, Codable, Hashable {
     var framing: FramingAdvice?
     /// Còn việc xử lý dở, sẽ làm tiếp khi mở app.
     var needsWork: Bool?
+    /// nil: chưa nghe tiếng hoặc đã phân tích xong.
+    var sight: SightProgress?
     /// Video không có tiếng bóng nên pha được cắt theo hình, kém chính xác hơn.
     var cutBySight: Bool?
     /// Buổi mẫu đi kèm app, không tính vào thống kê.

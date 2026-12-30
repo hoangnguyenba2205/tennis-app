@@ -99,21 +99,71 @@ public struct RallySegmenter: Sendable {
     }
 }
 
-/// Cắt pha bằng hình, dùng khi video không có tiếng bóng (bị lồng nhạc, tắt micro). Kém chắc chắn hơn nghe tiếng.
-public enum VisualSegmenter {
-    /// Bóng bay lên nền sáng hoặc sát người hay mất dấu vài giây, nên cho phép hở lâu hơn so với tiếng.
-    static let maxGap = 5.5
+/// Xem lại các pha cắt theo tiếng bằng đường bóng trên sân mình.
+/// Tiếng sân bên cạnh hoặc tiếng nói làm nhiều pha dính vào nhau; bóng trên sân mình thì ngắt đúng lúc hết pha.
+/// Các mức dưới đây chỉnh trên hai buổi quay thật (12 và 15 phút), điểm mốc là nhãn từng cú có sẵn trong video.
+public struct RallyRefiner: Sendable {
+    /// Không thấy bóng bay lâu hơn mức này là hết pha.
+    public var maxGap = 3.0
+    public var preRoll = 1.2
+    public var postRoll = 1.2
+    /// Tổng độ tin của các đoạn bay để tính là một pha. Mặc định: một cú dài có tiếng vợt đi kèm, hoặc hai cú dài.
+    public var minWeight = 1.4
+    public init(keepSingleHits: Bool = false) { if keepSingleHits { minWeight = 0.9 } }
 
-    public static func segment(arcs: [[TrackPoint]], duration: Double) -> [Rally] {
-        let spans = arcs.compactMap { a in a.first.flatMap { f in a.last.map { (f.time, $0.time) } } }.sorted { $0.0 < $1.0 }
-        var groups: [(start: Double, end: Double, count: Int)] = []
-        for s in spans {
-            if let last = groups.last, s.0 - last.end <= maxGap {
-                groups[groups.count - 1].end = max(last.end, s.1)
-                groups[groups.count - 1].count += 1
-            } else { groups.append((s.0, s.1, 1)) }
+    /// Các đoạn video đáng xem: quanh mọi tiếng va, kể cả tiếng lẻ. Không có tiếng nào thì xem hết.
+    /// Chia nhỏ để đang làm mà tắt app thì chỉ mất đoạn dở.
+    public static func parts(around hits: [Hit], duration: Double, pad: Double = 4, longest: Double = 120) -> [ClosedRange<Double>] {
+        var spans: [ClosedRange<Double>] = hits.isEmpty ? [0...max(0, duration)] : []
+        for t in hits.map(\.time).sorted() where t < duration {
+            let span = max(0, t - pad)...min(duration, t + pad)
+            if let last = spans.last, span.lowerBound <= last.upperBound {
+                spans[spans.count - 1] = last.lowerBound...max(last.upperBound, span.upperBound)
+            } else { spans.append(span) }
         }
-        // Một hai đoạn bay lẻ thường là nhặt bóng hoặc nhồi bóng.
-        return groups.filter { $0.count >= 3 }.map { Rally(start: max(0, $0.start - 1.5), end: min(duration, $0.end + 1.5)) }
+        return spans.flatMap { s -> [ClosedRange<Double>] in
+            let n = max(1, Int(((s.upperBound - s.lowerBound) / longest).rounded(.up))), step = (s.upperBound - s.lowerBound) / Double(n)
+            return (0..<n).map { s.lowerBound + Double($0) * step...s.lowerBound + Double($0 + 1) * step }
+        }
+    }
+
+    public func refine(shots: [Shot], hits: [Hit], duration: Double) -> [Rally] {
+        var groups: [(start: Double, end: Double, weight: Double)] = []
+        for s in shots.sorted(by: { $0.start < $1.start }) {
+            let heard = hits.contains { h in
+                h.strength > 17 && ((-0.27..<0.45).contains(s.start - h.time) || abs(h.time - s.end) < 0.25)
+            }
+            // Đoạn ngắn không có tiếng vợt, không thấy nảy: thường là bóng nhặt, tay hoặc chim.
+            let weight = (s.end - s.start >= 0.3 ? 1 : 0.4) + (s.landing != nil ? 1 : 0) + (heard ? 0.7 : 0)
+            guard weight >= 0.9 else { continue }
+            if let last = groups.last, s.start - last.end <= maxGap {
+                groups[groups.count - 1].end = max(last.end, s.end)
+                groups[groups.count - 1].weight += weight
+            } else { groups.append((s.start, s.end, weight)) }
+        }
+        var rallies: [Rally] = []
+        for g in groups where g.weight >= minWeight {
+            var start = max(0, g.start - preRoll)
+            if let last = rallies.last, start < last.end {
+                let middle = (last.end + start) / 2
+                rallies[rallies.count - 1].end = middle
+                start = middle
+            }
+            rallies.append(Rally(start: start, end: min(duration, g.end + postRoll)))
+        }
+        for i in rallies.indices { rallies[i].hits = ownHits(in: rallies[i], shots: shots, hits: hits) }
+        return rallies
+    }
+
+    /// Chỉ giữ tiếng trùng lúc bóng trên sân mình đổi đường bay; hai tiếng sát nhau (vợt rồi nảy) tính là một.
+    private func ownHits(in rally: Rally, shots: [Shot], hits: [Hit]) -> [Double] {
+        var kept: [Hit] = []
+        for h in hits where h.time > rally.start && h.time < rally.end {
+            guard shots.contains(where: { (-0.2..<0.6).contains($0.start - h.time) || abs($0.end - h.time) < 0.2 }) else { continue }
+            if let last = kept.last, h.time - last.time < 0.7 {
+                if h.strength > last.strength { kept[kept.count - 1] = h }
+            } else { kept.append(h) }
+        }
+        return kept.map(\.time)
     }
 }

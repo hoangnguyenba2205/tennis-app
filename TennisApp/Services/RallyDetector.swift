@@ -4,7 +4,7 @@ import TennisCore
 /// Lượt 1: chỉ nghe tiếng bóng nên nhanh, không phải giải mã hình.
 enum RallyDetector {
     static func detect(url: URL, duration: Double, threshold: Double, keepSingleHits: Bool,
-                       progress: @escaping @Sendable (Double) -> Void) async throws -> [Rally] {
+                       progress: @escaping @Sendable (Double) -> Void) async throws -> (rallies: [Rally], hits: [Hit]) {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw AppError.noAudio }
         let reader = try AVAssetReader(asset: asset)
@@ -40,6 +40,7 @@ enum RallyDetector {
         if reader.status == .failed { throw AppError.reader(reader.error?.localizedDescription ?? "") }
         var segmenter = RallySegmenter()
         segmenter.minHits = keepSingleHits ? 1 : 2
-        return segmenter.segment(hits: detector.finish(), duration: duration)
+        let hits = detector.finish()
+        return (segmenter.segment(hits: hits, duration: duration), hits)
     }
 }

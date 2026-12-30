@@ -6,6 +6,7 @@ import TennisCore
 //   ffmpeg -i tran.mp4 -vn -ac 1 -ar 16000 -f f32le - | swift run -c release rallycut
 // Dò bóng trong một đoạn (1920x1080, 60 hình/giây; thêm 8 số là toạ độ 4 điểm serviceToBaseline nếu có):
 //   ffmpeg -ss 10 -t 8 -i tran.mp4 -vf scale=1920:1080,extractplanes=y -f rawvideo - | swift run -c release rallycut ball 1920 1080 60
+//   thêm AUDIO=tieng.f32 để cắt pha bằng cả tiếng lẫn hình như app
 // Tìm sân trong từng khung hình xám nối tiếp nhau (hai số cuối: khoảng tiêu cự / chiều rộng, có thể bỏ):
 //   ffmpeg -i tran.mp4 -vf fps=1/60,extractplanes=y -f rawvideo - | swift run -c release rallycut court 1920 1080
 let args = CommandLine.arguments
@@ -51,11 +52,23 @@ if args.count >= 5, args[1] == "ball", let w = Int(args[2]), let h = Int(args[3]
         n += 1
     }
     let arcs = tracker.finish()
-    for r in VisualSegmenter.segment(arcs: arcs, duration: Double(n) / fps) { print(String(format: "  pha theo hình %.1f-%.1f", r.start, r.end)) }
     print(String(format: "%d khung, %.1f ms mỗi khung, %d đoạn bay", n, spent / Double(max(n, 1)) * 1000, arcs.count))
     for a in arcs { print(String(format: "  đoạn %.2f-%.2f  %d điểm  (%.0f,%.0f)->(%.0f,%.0f)", a[0].time, a.last!.time, a.count, a[0].position.x, a[0].position.y, a.last!.position.x, a.last!.position.y))
         if camera == nil, ProcessInfo.processInfo.environment["POINTS"] != nil { print("   ·", a.map { String(format: "%.3f %.1f %.1f", $0.time, $0.position.x, $0.position.y) }.joined(separator: ";")) } }
-    for s in ShotBuilder(camera: camera, imageWidth: Double(w)).build(arcs: arcs) {
+    let shots = ShotBuilder(camera: camera, imageWidth: Double(w)).build(arcs: arcs)
+    // AUDIO=tieng.f32 (16 kHz, f32le): cắt pha bằng cả tiếng lẫn hình, như app.
+    do {
+        var ear = AudioHitDetector(sampleRate: 16000)
+        if let path = ProcessInfo.processInfo.environment["AUDIO"], let data = FileManager.default.contents(atPath: path) {
+            ear.append(data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+        }
+        let hits = ear.finish(), parts = RallyRefiner.parts(around: hits, duration: Double(n) / fps)
+        let seen = shots.filter { s in parts.contains { $0.contains(s.start) } }   // app chỉ xem hình ở các đoạn này
+        for r in RallyRefiner().refine(shots: seen, hits: hits, duration: Double(n) / fps) {
+            print(String(format: "  pha %.2f-%.2f", r.start, r.end), "tiếng:", r.hits.map { String(format: "%.2f", $0) }.joined(separator: " "))
+        }
+    }
+    for s in shots {
         print("  cú \(s.start)-\(s.end) xa=\(String(describing: s.awayFromCamera)) lưới=\(String(describing: s.netClearance)) nảy=\(String(describing: s.landing)) km/h=\(String(describing: s.speed)) xoáy=\(String(describing: s.spinClass))")
         if camera != nil, ProcessInfo.processInfo.environment["POINTS"] != nil { print("   ·", s.points.map { String(format: "%.3f %.1f %.1f", $0.time, $0.position.x, $0.position.y) }.joined(separator: ";")) }
     }

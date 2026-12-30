@@ -496,11 +496,40 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(all.limits(of: all[2].id, duration: 40), 20...40)
     }
 
-    func testVisualSegments() {
-        func arc(_ a: Double, _ b: Double) -> [TrackPoint] { [TrackPoint(time: a, position: Point2(0, 0)), TrackPoint(time: b, position: Point2(9, 9))] }
-        let r = VisualSegmenter.segment(arcs: [arc(3, 4), arc(5, 6), arc(9, 9.5), arc(20, 21), arc(40, 41), arc(42, 43), arc(44, 44.8)], duration: 45)
-        XCTAssertEqual(r.map(\.start), [1.5, 38.5], "một đoạn bay lẻ ở giây 20 không phải pha")
-        XCTAssertEqual(r.map(\.end), [11, 45])
+    private func flight(_ a: Double, _ b: Double, landing: Point2? = nil) -> Shot {
+        Shot(points: [TrackPoint(time: a, position: Point2(0, 0)), TrackPoint(time: b, position: Point2(9, 9))], landing: landing)
+    }
+
+    /// Sân bên cạnh đánh liên tục: chỉ nghe thì cả buổi dính thành một pha, thêm đường bóng thì tách đúng hai pha.
+    func testBallSeparatesRalliesWhenNeighboursKeepPlaying() {
+        let mine = [10.0, 11.4, 12.8, 30.0, 31.5].map { Hit(time: $0, strength: 25) }
+        let other = stride(from: 0.7, to: 45, by: 1.6).map { Hit(time: $0, strength: 18) }
+        let hits = (mine + other).sorted { $0.time < $1.time }
+        XCTAssertEqual(RallySegmenter().segment(hits: hits, duration: 45).count, 1)
+        let shots = [flight(10.05, 11.2, landing: Point2(0, 20)), flight(11.45, 12.6), flight(12.85, 13.9), flight(21, 21.15),
+                     flight(30.1, 31.3), flight(31.6, 32.5)]
+        let r = RallyRefiner().refine(shots: shots, hits: hits, duration: 45)
+        XCTAssertEqual(r.count, 2, "đoạn bay 0,15 giây ở giây 21 không phải pha")
+        guard r.count == 2 else { return }
+        XCTAssertEqual(r[0].start, 8.85, accuracy: 0.01)
+        XCTAssertEqual(r[0].end, 15.1, accuracy: 0.01)
+        XCTAssertEqual(r[0].hits, [10, 11.4, 12.8])
+        XCTAssertEqual(r[1].hits, [30, 31.5])
+    }
+
+    func testRefinedRalliesNeverOverlap() {
+        let r = RallyRefiner().refine(shots: [flight(5, 6), flight(6.1, 7), flight(10.1, 11), flight(11.2, 12)], hits: [], duration: 12.5)
+        XCTAssertEqual(r.count, 2)
+        XCTAssertLessThanOrEqual(r[0].end, r[1].start)
+        XCTAssertEqual(r.last?.end, 12.5)
+    }
+
+    func testPartsToWatch() {
+        let hits = [2.0, 5, 40].map { Hit(time: $0, strength: 20) }
+        XCTAssertEqual(RallyRefiner.parts(around: hits, duration: 42), [0...9, 36...42])
+        let all = RallyRefiner.parts(around: [], duration: 300)
+        XCTAssertEqual(all.count, 3)
+        XCTAssertEqual(all.last?.upperBound, 300)
     }
 
     func testSwingTimesWithoutSound() {
