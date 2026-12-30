@@ -275,7 +275,7 @@ public struct BallTracker {
         let extent = hypot(xs.max()! - xs.min()!, ys.max()! - ys.min()!) / Double(max(width, height))
         // Bóng bay nhanh qua gần máy chỉ kịp để lại vài điểm, nhưng các điểm cách nhau xa.
         let fast = t.points.count >= 5 && extent > 0.05 && t.alone * 4 >= t.points.count * 3
-        guard fast || (t.points.count >= 7 && t.alone * 5 >= t.points.count * 3) else { return false }
+        guard fast || (t.points.count >= 7 && t.alone * 2 >= t.points.count) else { return false }
         let seconds = Double(t.frames[t.frames.count - 1] - t.frames[0]) / max(settings.frameRate, 1)
         // Chim, lá cây, người đi bộ xa thì nhích chậm.
         guard extent > 0.02, extent > 0.045 * seconds else { return false }
@@ -357,10 +357,12 @@ private extension [[TrackPoint]] {
             func speed(_ a: [TrackPoint]) -> Double {
                 a[0].position.distance(to: a[a.count - 1].position) / Swift.max(a[a.count - 1].time - a[0].time, 0.01)
             }
-            let reach = (30 / scale) + 1.5 * Swift.max(speed(arcs[i]), speed(arcs[j])) * gap
+            let fastest = Swift.max(speed(arcs[i]), speed(arcs[j])) * gap
+            // Vừa đánh xong bóng bay nhanh hơn hẳn lúc tới, nên phải nới.
+            let reach = 30 / scale + 2.5 * fastest
             let jump = end.position.distance(to: start.position)
             if jump <= reach { return 120 }
-            return gap < 0.3 ? -120 : 0   // không thể nhảy sang chỗ khác ngay được
+            return gap < 0.3 && jump > 60 / scale + 5 * fastest ? -120 : 0   // không thể nhảy sang chỗ khác ngay được
         }
         // best[i]: tổng lớn nhất của chuỗi kết thúc ở đoạn i; upTo[i]: lớn nhất trong các đoạn 0...i.
         var best = values, previous = [Int](repeating: -1, count: arcs.count), upTo = [Int](repeating: 0, count: arcs.count)
